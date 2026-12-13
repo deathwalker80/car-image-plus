@@ -1,0 +1,732 @@
+// Car Image Plus - plugin for MINI Connected (MINI) / ConnectedDrive (BMW) on NBT EVO (ID6), hu-omap.
+// Changes the picture of the car ("La mia MINI" tile, BMW "My vehicle") with a PNG of a USB stick, or puts the factory
+// one back. The plugin only shows and asks: every check and every write is done by carimage-tool (tool/), started with
+// spawn() (system() does not start anything from the HMI process: App da USB t0 in the F60, 12/11/2026), the very same
+// program the Windows Car Image Plus starts over SSH.
+//
+// Pages (states of CarImagePlus.xml, made by plugin/make.py; ids as AppUsb and Velox, which ran in the F60):
+//   100 menu (native rows): the car and the state of its pictures; the PNG files of <stick>/car-image/ (5 at most);
+//       "Rimetti le immagini di fabbrica"
+//   110 preview of the chosen file: the new pictures as the HMI will show them (made by carimage-tool prepare), what was
+//       done to them (kept as they are, or fitted to the place of the factory car), row "Installa questa immagine"
+//   115 install: checkbox "Installa questa immagine", result row
+//   120 factory pictures back: how many are changed, checkbox "Rimetti le immagini di fabbrica", result row
+// A press reaches the plugin as the raAction of a checkbox (as the settings of Velox); the focus on a row as its
+// selectAction (as App da USB); a page that opens as the focus event of its state (handleEventWithMap, as Velox) and
+// as the selectAction of its first row (as App da USB), counted once.
+// Files:
+//   /opt/aa/carimageplus.disable          exists: the plugin stays off
+//   /dev/shmem/CarImagePlus.avvii         starts that did not reach 30 s; at 3 the plugin stays off
+//   /dev/shmem/CarImagePlus.log           log of the plugin; carimage-tool logs in /var/opt/carimageplus/carimage.log
+//   /var/opt/carimageplus/                carimage-tool (copied there from the plugin folder: it must be executable,
+//                                         a stick does not keep that), the reports of the jobs, work/ (prepared
+//                                         pictures), factory/ (factory copies), probation
+// Probation: "started" at every start of the HMI, "healthy" after 60 s (carimage-tool puts the factory pictures back
+// after 3 starts in a row that never reach the minute after a change).
+// No division by a variable anywhere (no compiler helper: libc.so.3 does not export them).
+#include "framework/bmw_plugin.h"
+
+#define NOME_PLUGIN "CarImagePlus"
+#define VERSIONE "0.1.0"
+
+extern "C" {
+int spawn(const char* path, int fd_count, const int fd_map[], const void* inherit, char* const argv[], char* const envp[]);
+int sigfillset(void*);
+int chmod(const char*, unsigned);
+int write(int, const void*, u32);
+int rename(const char*, const char*);
+}
+
+namespace {
+
+// ---- constants ---------------------------------------------------------------------------------------------
+const char* const kDisable   = "/opt/aa/carimageplus.disable";
+const char* const kAvvii     = "/dev/shmem/" NOME_PLUGIN ".avvii";
+const char* const kLogShmem  = "/dev/shmem/" NOME_PLUGIN ".log";
+const char* const kDirPlugin = "/opt/hmi/ID5/data/ro/Plugins/" NOME_PLUGIN;
+const char* const kDati      = "/var/opt/carimageplus";
+const char* const kTool      = "/var/opt/carimageplus/carimage-tool";
+const char* const kWork      = "/var/opt/carimageplus/work";
+const char* const kCartella  = "car-image";       // folder of the pictures on the stick
+const u32 kTickMs       = 250;
+const u32 kSecondiSano  = 30;
+const u32 kMaxAvvii     = 3;
+const u32 kSanoMs       = 60000;                  // "healthy" for the probation of carimage-tool
+const u32 kMaxJobMs     = 120000;                 // a job that has not finished in 2 minutes is given up
+const u32 kMaxFile      = 5;                      // PNG files listed in the menu
+enum { kSlotOnError = 21, kSlotOnInit = 22, kSlotOnFinalize = 23, kSlotEventoMappa = 29, kVtblSlots = 34 };
+enum { W_OK_Q = 2, O_WRONLY_Q = 1, O_CREAT_Q = 0x100, O_TRUNC_Q = 0x200, O_RDWR_Q = 2 };
+
+// ids of CarImagePlus.xml (plugin/make.py: the same numbers)
+const u32 kStatoMenu = 100, kStatoAnteprima = 110, kStatoInstalla = 115, kStatoRipristino = 120;
+const u32 kModMenu0 = 441;                        // 441 car, 442-446 files, 447 restore
+const u32 kModAnte0 = 451;                        // 451 file and result of the preparation, 452 "Installa..." row,
+                                                  // 453 result of the install (page 115)
+const u32 kModRipr0 = 461;                        // 461 state, 462 result
+const u32 kModAnteprima = 71;                     // raImageModel of the preview picture
+const u32 kModInstalla = 81, kModRimetti = 82;    // raBoolModel of the two checkboxes
+const u32 kSelMenu0 = 20;                         // selectAction of the menu rows 20..26
+const u32 kSelAnte0 = 30, kSelInstalla = 32, kSelRipr0 = 33;   // selectAction of the rows of 110 (30, 31), 115 (32), 120 (33, 34)
+const u32 kAzInstalla = 40, kAzRimetti = 41;      // raAction of the checkboxes
+const u32 kNoOp = 59;
+
+bmw::PluginApp* g_app = 0;
+void* g_vtbl[2 + kVtblSlots];
+volatile bool g_finito = false;
+
+// ---- time and log ------------------------------------------------------------------------------------------------
+u32 udiv32(u32 n, u32 d) {
+    u32 q = 0, r = 0;
+    if (!d) return 0;
+    for (int i = 31; i >= 0; --i) {
+        r = (r << 1) | ((n >> i) & 1u);
+        if (r >= d) { r -= d; q |= 1u << i; }
+    }
+    return q;
+}
+u32 adessoMs() {
+    long ts[2] = {0, 0};
+    if (clock_gettime(CLOCK_MONOTONIC_Q, ts) == 0) return (u32)ts[0] * 1000u + udiv32((u32)ts[1], 1000000u);
+    return (u32)time(0) * 1000u;
+}
+void scriviRiga(const char* path, const char* riga) {
+    void* f = fopen(path, "a");
+    if (!f) return;
+    fprintf(f, "%s\n", riga);
+    fclose(f);
+}
+void scriviLog(const char* fmt, ...) {
+    char msg[700];
+    __builtin_va_list ap;
+    __builtin_va_start(ap, fmt);
+    vsnprintf(msg, sizeof(msg), fmt, ap);
+    __builtin_va_end(ap);
+    int tmv[16];
+    memset(tmv, 0, sizeof(tmv));
+    time_t_q t = time(0);
+    localtime_r(&t, tmv);
+    char riga[800];
+    snprintf(riga, sizeof(riga), "%02d:%02d:%02d UTC [%d] %s", tmv[2], tmv[1], tmv[0], getpid(), msg);
+    scriviRiga(kLogShmem, riga);
+}
+const char* nomeDirent(void* ent) {               // QNX 6.5 struct dirent: name at 20 (64-bit ino) or 12
+    const char* p = (const char*)ent;
+    short len20 = *(const short*)(p + 18);
+    if (len20 > 0 && len20 < 256 && strlen(p + 20) == (u32)len20) return p + 20;
+    short len12 = *(const short*)(p + 10);
+    if (len12 > 0 && len12 < 256 && strlen(p + 12) == (u32)len12) return p + 12;
+    return 0;
+}
+
+// ---- small files ---------------------------------------------------------------------------------------------------
+// the whole file (at most n-1 bytes) into b, 0-terminated; false if missing
+bool leggiTesto(const char* path, char* b, u32 n) {
+    int fd = open(path, O_RDONLY_Q);
+    if (fd < 0) return false;
+    u32 tot = 0;
+    while (tot < n - 1) {
+        ssize_t_q r = read(fd, b + tot, n - 1 - tot);
+        if (r <= 0) break;
+        tot += (u32)r;
+    }
+    close(fd);
+    b[tot] = 0;
+    return true;
+}
+unsigned char* leggiFile(const char* path, u32 max, u32* lunghezza) {
+    int fd = open(path, O_RDONLY_Q);
+    if (fd < 0) return 0;
+    u32 cap = 64u * 1024u, tot = 0;
+    unsigned char* b = (unsigned char*)malloc(cap);
+    if (!b) { close(fd); return 0; }
+    for (;;) {
+        if (tot == cap) {
+            if (cap >= max) { close(fd); free(b); return 0; }
+            unsigned char* nb = (unsigned char*)malloc(cap * 2u);
+            if (!nb) { close(fd); free(b); return 0; }
+            memcpy(nb, b, tot);
+            free(b);
+            b = nb;
+            cap *= 2u;
+        }
+        ssize_t_q r = read(fd, b + tot, cap - tot);
+        if (r < 0) { close(fd); free(b); return 0; }
+        if (r == 0) break;
+        tot += (u32)r;
+    }
+    close(fd);
+    *lunghezza = tot;
+    return b;
+}
+int leggiNumero(const char* path) {
+    char b[32];
+    if (!leggiTesto(path, b, sizeof(b))) return 0;
+    int v = 0;
+    for (int i = 0; b[i] >= '0' && b[i] <= '9' && v < 100000; ++i) v = v * 10 + (b[i] - '0');
+    return v;
+}
+void scriviNumero(const char* path, int v) {
+    void* f = fopen(path, "w");
+    if (!f) return;
+    fprintf(f, "%d\n", v);
+    fclose(f);
+}
+// value of "key=" in a report of carimage-tool ("" if missing)
+void campo(const char* testo, const char* chiave, char* out, u32 n) {
+    out[0] = 0;
+    u32 lc = strlen(chiave);
+    const char* p = testo;
+    while (*p) {
+        if (strncmp(p, chiave, lc) == 0 && p[lc] == '=') {
+            p += lc + 1;
+            u32 k = 0;
+            while (*p && *p != '\n' && *p != '\r' && k < n - 1) out[k++] = *p++;
+            out[k] = 0;
+            return;
+        }
+        while (*p && *p != '\n') ++p;
+        if (*p) ++p;
+    }
+}
+int numeroCampo(const char* testo, const char* chiave) {
+    char v[16];
+    campo(testo, chiave, v, sizeof(v));
+    int n = 0;
+    for (int i = 0; v[i] >= '0' && v[i] <= '9' && n < 100000; ++i) n = n * 10 + (v[i] - '0');
+    return n;
+}
+bool uguali(const char* a, const char* b) { return strncmp(a, b, 256) == 0; }
+void copia(char* d, const char* s, u32 n) {
+    u32 i = 0;
+    for (; s[i] && i + 1 < n; ++i) d[i] = s[i];
+    d[i] = 0;
+}
+// ASCII only on the screen (the texts of plugins are ASCII: Velox)
+void soloAscii(char* s) {
+    for (; *s; ++s) if ((unsigned char)*s < 32 || (unsigned char)*s > 126) *s = '?';
+}
+
+// ---- screen -----------------------------------------------------------------------------------------------------
+const u32 kPrimoModello = 441, kNumModelli = 30;
+char g_testo[kNumModelli][128];
+
+void riga(u32 modello, const char* fmt, ...) {
+    char t[128];
+    __builtin_va_list ap;
+    __builtin_va_start(ap, fmt);
+    vsnprintf(t, sizeof(t), fmt, ap);
+    __builtin_va_end(ap);
+    if (!t[0]) { t[0] = ' '; t[1] = 0; }
+    soloAscii(t);
+    if (modello < kPrimoModello || modello - kPrimoModello >= kNumModelli) return;
+    char* prima = g_testo[modello - kPrimoModello];
+    if (strncmp(prima, t, sizeof(t)) == 0) return;
+    memcpy(prima, t, sizeof(t));
+    g_app->updateModel(modello, t);
+}
+void mostraImmagine(u32 modello, const unsigned char* dati, u32 n) {
+    unsigned char spazio[64] __attribute__((aligned(8)));
+    memset(spazio, 0, sizeof(spazio));
+    bmw::Image* img = new (spazio) bmw::Image(dati, n);
+    g_app->updateModel(modello, *img);
+    // bmw::Image exports no destructor: its two members are destroyed by hand (as MINI Sport, Velox)
+    reinterpret_cast<bmw::BufferStream*>(spazio + 4)->~BufferStream();
+    reinterpret_cast<bmw::BasicString<char>*>(spazio)->~BasicString();
+}
+
+// ---- the stick ------------------------------------------------------------------------------------------------------
+char g_file[kMaxFile][200];           // full paths of the PNG files listed
+char g_nomeFile[kMaxFile][64];        // their names
+u32 g_nFile = 0, g_totFile = 0;
+char g_cartellaTrovata[160] = "";
+
+bool finisceConPng(const char* n) {
+    u32 l = strlen(n);
+    if (l < 5) return false;
+    const char* e = n + l - 4;
+    return e[0] == '.' && (e[1] == 'p' || e[1] == 'P') && (e[2] == 'n' || e[2] == 'N') && (e[3] == 'g' || e[3] == 'G');
+}
+bool prima(const char* a, const char* b) {      // a before b (bytewise)
+    while (*a && *a == *b) { ++a; ++b; }
+    return (unsigned char)*a < (unsigned char)*b;
+}
+void leggiChiavetta() {
+    g_nFile = 0; g_totFile = 0; g_cartellaTrovata[0] = 0;
+    void* d = opendir("/mnt");
+    if (!d) return;
+    void* e;
+    while ((e = readdir(d)) != 0 && !g_cartellaTrovata[0]) {
+        const char* n = nomeDirent(e);
+        if (!n || strncmp(n, "umass", 5) != 0) continue;
+        char c[160];
+        snprintf(c, sizeof(c), "/mnt/%s/%s", n, kCartella);
+        void* dc = opendir(c);
+        if (!dc) continue;
+        copia(g_cartellaTrovata, c, sizeof(g_cartellaTrovata));
+        void* f;
+        while ((f = readdir(dc)) != 0) {
+            const char* fn = nomeDirent(f);
+            if (!fn || fn[0] == '.' || !finisceConPng(fn) || strlen(fn) >= 64) continue;
+            ++g_totFile;
+            // keep the first kMaxFile in name order
+            u32 pos = g_nFile;
+            while (pos > 0 && prima(fn, g_nomeFile[pos - 1])) --pos;
+            if (pos >= kMaxFile) continue;
+            u32 ultimo = g_nFile < kMaxFile ? g_nFile : kMaxFile - 1;
+            for (u32 k = ultimo; k > pos; --k) { copia(g_nomeFile[k], g_nomeFile[k - 1], 64); copia(g_file[k], g_file[k - 1], 200); }
+            copia(g_nomeFile[pos], fn, 64);
+            snprintf(g_file[pos], sizeof(g_file[pos]), "%s/%s", c, fn);
+            if (g_nFile < kMaxFile) ++g_nFile;
+        }
+        closedir(dc);
+    }
+    closedir(d);
+}
+
+// ---- carimage-tool jobs ---------------------------------------------------------------------------------------------
+enum Lavoro { L_NIENTE = 0, L_STARTED, L_HEALTHY, L_SCAN, L_PREPARE, L_APPLY, L_RESTORE };
+const char* const kNomeLavoro[] = {"", "started", "healthy", "scan", "prepare", "apply", "restore"};
+Lavoro g_lavoro = L_NIENTE;
+u32 g_inizioLavoro = 0;
+char g_rapporto[200] = "";
+char g_testoRapporto[8192];
+
+bool stessiByte(const unsigned char* a, const unsigned char* b, u32 n) {
+    for (u32 i = 0; i < n; ++i) if (a[i] != b[i]) return false;
+    return true;
+}
+
+// copies carimage-tool of the plugin folder into /var/opt/carimageplus (executable) when missing or different
+bool preparaTool() {
+    char src[200];
+    snprintf(src, sizeof(src), "%s/carimage-tool", kDirPlugin);
+    u32 n = 0, m = 0;
+    unsigned char* a = leggiFile(src, 1u << 20, &n);
+    if (!a) { scriviLog("ERROR: %s missing", src); return false; }
+    unsigned char* b = leggiFile(kTool, 1u << 20, &m);
+    bool uguale = b && m == n && stessiByte(a, b, n);
+    if (b) free(b);
+    if (!uguale) {
+        mkdir(kDati, 0755);
+        char tmp[200];
+        snprintf(tmp, sizeof(tmp), "%s.new", kTool);
+        int fd = open(tmp, O_WRONLY_Q | O_CREAT_Q | O_TRUNC_Q, 0755);
+        u32 fatti = 0;
+        if (fd >= 0) {
+            while (fatti < n) {
+                int w = write(fd, a + fatti, n - fatti);
+                if (w <= 0) break;
+                fatti += (u32)w;
+            }
+            close(fd);
+        }
+        if (fd < 0 || fatti != n || chmod(tmp, 0755) != 0 || rename(tmp, kTool) != 0) {
+            unlink(tmp);
+            free(a);
+            scriviLog("ERROR: cannot copy carimage-tool to %s", kTool);
+            return false;
+        }
+        scriviLog("carimage-tool (%u bytes) copied to %s", n, kTool);
+    }
+    free(a);
+    return true;
+}
+
+// starts carimage-tool <cmd> [a1] [a2] --out <report>; false if a job is running or the start failed
+bool avvia(Lavoro l, const char* a1, const char* a2) {
+    if (g_lavoro != L_NIENTE) return false;
+    snprintf(g_rapporto, sizeof(g_rapporto), "%s/%s.txt", kDati, kNomeLavoro[l]);
+    unlink(g_rapporto);
+    char c0[] = "carimage-tool", c1[16], c2[200] = "", c3[200] = "", cOut[] = "--out", cRap[200];
+    copia(c1, kNomeLavoro[l], sizeof(c1));
+    copia(cRap, g_rapporto, sizeof(cRap));
+    char* argv[8];
+    int k = 0;
+    argv[k++] = c0; argv[k++] = c1;
+    if (a1) { copia(c2, a1, sizeof(c2)); argv[k++] = c2; }
+    if (a2) { copia(c3, a2, sizeof(c3)); argv[k++] = c3; }
+    argv[k++] = cOut; argv[k++] = cRap; argv[k] = 0;
+    char e0[] = "PATH=/bin:/usr/bin:/sbin:/usr/sbin";
+    char e1[] = "LD_LIBRARY_PATH=/lib:/usr/lib:/proc/boot:/opt/sys/lib";
+    char* envp[] = {e0, e1, 0};
+    int nulla = open("/dev/null", O_RDWR_Q);
+    int fds[3] = {nulla, nulla, nulla};
+    // struct inheritance of QNX 6.5 (spawn.h): flags +0, pgroup +4, sigmask +8, sigdefault +16 (sigset_t = 2 longs)
+    unsigned char eredita[256] __attribute__((aligned(8)));
+    memset(eredita, 0, sizeof(eredita));
+    u32 flag = 0x00000002u | 0x00000004u | 0x00002000u;   // SPAWN_SETSIGMASK | SPAWN_SETSIGDEF | SPAWN_NOZOMBIE
+    memcpy(eredita, &flag, 4);
+    sigfillset(eredita + 16);                              // every signal at its default in the child; mask empty
+    int pid = spawn(kTool, nulla >= 0 ? 3 : 0, nulla >= 0 ? fds : 0, eredita, argv, envp);
+    if (nulla >= 0) close(nulla);
+    if (pid <= 0) { scriviLog("spawn %s %s: FAILED (%d)", kTool, c1, pid); return false; }
+    g_lavoro = l;
+    g_inizioLavoro = adessoMs();
+    scriviLog("job %s started (pid %d)%s%s", c1, pid, a1 ? " " : "", a1 ? a1 : "");
+    return true;
+}
+
+// ---- what the pages show --------------------------------------------------------------------------------------
+char g_serie[8] = "";
+int g_bersagli = 0, g_modificate = 0;
+bool g_scanFatto = false;
+char g_erroreScan[128] = "";
+int g_scelto = -1;                      // file of the menu with the focus (0..kMaxFile-1)
+char g_preparato[200] = "";             // file prepared in work/ (path), "" none
+bool g_pronto = false;                  // prepared pictures ready to install
+// what to do when the running job ends
+bool g_vuoleScan = false, g_vuolePrepare = false, g_vuoleApply = false, g_vuoleRestore = false;
+
+void mostraMenu() {
+    if (g_erroreScan[0]) riga(kModMenu0, "%s", g_erroreScan);
+    else if (!g_scanFatto) riga(kModMenu0, "Lettura delle immagini dell'auto...");
+    else riga(kModMenu0, "Auto %s: %d immagini, %s", g_serie, g_bersagli,
+              g_modificate ? (g_modificate == g_bersagli ? "tutte cambiate" : "alcune cambiate") : "tutte di fabbrica");
+    for (u32 i = 0; i < kMaxFile; ++i) {
+        if (i < g_nFile) riga(kModMenu0 + 1 + i, "%s", g_nomeFile[i]);
+        else if (i == 0) riga(kModMenu0 + 1, g_cartellaTrovata[0] ? "Nessun PNG nella cartella %s della chiavetta"
+                                                                  : "Chiavetta: metti i PNG nella cartella %s", kCartella);
+        else riga(kModMenu0 + 1 + i, " ");
+    }
+    if (g_totFile > kMaxFile) riga(kModMenu0 + kMaxFile, "%s   (+%u altri PNG: ne mostro %u)", g_nomeFile[kMaxFile - 1], g_totFile - kMaxFile, kMaxFile);
+    riga(kModMenu0 + 6, "Rimetti le immagini di fabbrica");
+}
+void mostraRipristino() {
+    if (!g_scanFatto) riga(kModRipr0, "Lettura delle immagini dell'auto...");
+    else if (g_modificate) riga(kModRipr0, "%d immagini cambiate su %d: premi per rimettere quelle di fabbrica", g_modificate, g_bersagli);
+    else riga(kModRipr0, "Le %d immagini dell'auto %s sono quelle di fabbrica", g_bersagli, g_serie);
+}
+
+void finitoScan(const char* t) {
+    char r[16];
+    campo(t, "result", r, sizeof(r));
+    if (!uguali(r, "ok")) {
+        campo(t, "message", g_erroreScan, sizeof(g_erroreScan));
+        if (!g_erroreScan[0]) copia(g_erroreScan, "Lettura delle immagini non riuscita (vedi il log)", sizeof(g_erroreScan));
+        g_scanFatto = false;
+        return;
+    }
+    g_erroreScan[0] = 0;
+    campo(t, "series", g_serie, sizeof(g_serie));
+    g_bersagli = numeroCampo(t, "targets");
+    g_modificate = 0;
+    for (int i = 0; i < g_bersagli && i < 16; ++i) {
+        char k[24], v[24];
+        snprintf(k, sizeof(k), "t%d.state", i);
+        campo(t, k, v, sizeof(v));
+        if (!uguali(v, "originale")) ++g_modificate;
+    }
+    g_scanFatto = true;
+}
+void finitoPrepare(const char* t) {
+    char r[16], msg[128], dim[24], modo[24];
+    campo(t, "result", r, sizeof(r));
+    campo(t, "message", msg, sizeof(msg));
+    campo(t, "src.size", dim, sizeof(dim));
+    campo(t, "t0.mode", modo, sizeof(modo));
+    const char* nome = (g_scelto >= 0 && g_scelto < (int)g_nFile) ? g_nomeFile[g_scelto] : "?";
+    if (!uguali(r, "ok")) {
+        char t0[128];
+        campo(t, "t0.result", t0, sizeof(t0));
+        riga(kModAnte0, "%s: %s", nome, t0[0] && !uguali(t0, "ok") ? t0 : (msg[0] ? msg : "preparazione non riuscita"));
+        g_pronto = false;
+        return;
+    }
+    char p[200];
+    campo(t, "preview", p, sizeof(p));
+    u32 n = 0;
+    unsigned char* b = p[0] ? leggiFile(p, 2u << 20, &n) : 0;
+    if (b) { mostraImmagine(kModAnteprima, b, n); free(b); }
+    riga(kModAnte0, "%s (%s): %d pronte, %s", nome, dim, numeroCampo(t, "prepared"),
+         uguali(modo, "esatta") ? "tenute come sono" : "adattate al posto dell'auto");
+    g_pronto = true;
+}
+void finitoApply(const char* t) {
+    char r[16], msg[128];
+    campo(t, "result", r, sizeof(r));
+    campo(t, "message", msg, sizeof(msg));
+    riga(kModAnte0 + 2, "%s", msg[0] ? msg : (uguali(r, "ok") ? "Fatto" : "Installazione non riuscita (vedi il log)"));
+    g_app->updateModel(kModInstalla, false);
+    g_vuoleScan = true;
+}
+void finitoRestore(const char* t) {
+    char msg[128];
+    campo(t, "message", msg, sizeof(msg));
+    riga(kModRipr0 + 1, "%s", msg[0] ? msg : "Ripristino non riuscito (vedi il log)");
+    g_app->updateModel(kModRimetti, false);
+    g_vuoleScan = true;
+}
+
+void controllaLavoro(u32 ora) {
+    if (g_lavoro == L_NIENTE) return;
+    bool finito = leggiTesto(g_rapporto, g_testoRapporto, sizeof(g_testoRapporto)) &&
+                  (strncmp(g_testoRapporto, "done=1", 6) == 0 || (strlen(g_testoRapporto) > 7 && strncmp(g_testoRapporto + strlen(g_testoRapporto) - 7, "done=1\n", 7) == 0));
+    if (!finito) {
+        if (ora - g_inizioLavoro > kMaxJobMs) {
+            scriviLog("job %s: no end after %u s, given up", kNomeLavoro[g_lavoro], kMaxJobMs / 1000);
+            if (g_lavoro == L_PREPARE) riga(kModAnte0, "Preparazione troppo lunga: interrotta (vedi il log)");
+            if (g_lavoro == L_APPLY) riga(kModAnte0 + 2, "Installazione senza risposta: vedi il log");
+            if (g_lavoro == L_RESTORE) riga(kModRipr0 + 1, "Ripristino senza risposta: vedi il log");
+            g_lavoro = L_NIENTE;
+        }
+        return;
+    }
+    Lavoro l = g_lavoro;
+    g_lavoro = L_NIENTE;
+    char r[16], msg[128];
+    campo(g_testoRapporto, "result", r, sizeof(r));
+    campo(g_testoRapporto, "message", msg, sizeof(msg));
+    scriviLog("job %s ended in %u ms: %s %s", kNomeLavoro[l], ora - g_inizioLavoro, r, msg);
+    switch (l) {
+    case L_SCAN: finitoScan(g_testoRapporto); mostraMenu(); mostraRipristino(); break;
+    case L_PREPARE: finitoPrepare(g_testoRapporto); break;
+    case L_APPLY: finitoApply(g_testoRapporto); break;
+    case L_RESTORE: finitoRestore(g_testoRapporto); break;
+    case L_STARTED: if (numeroCampo(g_testoRapporto, "restored") > 0) scriviLog("probation: factory pictures put back"); break;
+    default: break;
+    }
+}
+
+// ---- the tick -------------------------------------------------------------------------------------------------
+u32 g_inizio = 0, g_tick = 0;
+bool g_sano = false, g_healthyFatto = false, g_toolOk = false, g_startedFatto = false;
+
+void richiesteInCoda() {
+    if (g_lavoro != L_NIENTE || !g_toolOk) return;
+    if (g_vuoleApply) {
+        g_vuoleApply = false;
+        if (g_pronto && avvia(L_APPLY, kWork, 0)) { riga(kModAnte0 + 2, "Installazione in corso..."); g_pronto = false; }
+        return;
+    }
+    if (g_vuoleRestore) {
+        g_vuoleRestore = false;
+        if (avvia(L_RESTORE, 0, 0)) riga(kModRipr0 + 1, "Ripristino in corso...");
+        return;
+    }
+    if (g_vuolePrepare) {
+        g_vuolePrepare = false;
+        if (g_scelto >= 0 && g_scelto < (int)g_nFile && avvia(L_PREPARE, g_file[g_scelto], kWork)) {
+            copia(g_preparato, g_file[g_scelto], sizeof(g_preparato));
+            riga(kModAnte0, "%s: preparo l'anteprima...", g_nomeFile[g_scelto]);
+            riga(kModAnte0 + 2, " ");
+        }
+        return;
+    }
+    if (g_vuoleScan) {
+        g_vuoleScan = false;
+        avvia(L_SCAN, 0, 0);
+        return;
+    }
+}
+
+struct Giro { void** vptr; };
+Giro  g_giro;
+void* g_giroVtbl[5];
+void giroNoop(void*) {}
+
+void giroRun(void*) {
+    if (!g_app || g_finito) return;
+    u32 ora = adessoMs();
+    ++g_tick;
+    if (g_tick == 2) {
+        g_toolOk = preparaTool();
+        if (!g_toolOk) { copia(g_erroreScan, "carimage-tool mancante: reinstalla Car Image Plus", sizeof(g_erroreScan)); mostraMenu(); }
+    }
+    if (g_toolOk && !g_startedFatto && g_tick >= 4 && g_lavoro == L_NIENTE) g_startedFatto = avvia(L_STARTED, 0, 0) || g_tick > 40;
+    if (g_toolOk && g_startedFatto && !g_healthyFatto && ora - g_inizio > kSanoMs && g_lavoro == L_NIENTE) {
+        g_healthyFatto = avvia(L_HEALTHY, 0, 0);
+    }
+    controllaLavoro(ora);
+    richiesteInCoda();
+    if (!g_sano && ora - g_inizio > kSecondiSano * 1000) {
+        g_sano = true;
+        scriviNumero(kAvvii, 0);
+        scriviLog("%u s running: start counted as good", kSecondiSano);
+    }
+    g_app->post(reinterpret_cast<bmw::Runnable*>(&g_giro), kTickMs);
+}
+
+void avviaGiro(bmw::PluginApp* app) {
+    void** base = reinterpret_cast<void**>(dlsym((void*)-2 /* RTLD_DEFAULT on QNX */, "_ZTVN3bmw8RunnableE"));
+    if (base) memcpy(g_giroVtbl, base, sizeof(g_giroVtbl));
+    else { g_giroVtbl[0] = 0; g_giroVtbl[1] = 0; }
+    g_giroVtbl[2] = reinterpret_cast<void*>(&giroNoop);
+    g_giroVtbl[3] = reinterpret_cast<void*>(&giroNoop);
+    g_giroVtbl[4] = reinterpret_cast<void*>(&giroRun);
+    g_giro.vptr = g_giroVtbl + 2;
+    app->post(reinterpret_cast<bmw::Runnable*>(&g_giro), kTickMs);
+}
+
+// ---- state events of the HMI (as Velox: handleEventWithMap, slot 29; event 1 focus key 4, event 11 visible key 23) --
+void* g_eventoBase = 0;
+u32 restoDivisione(u32 n, u32 d) {
+    u32 r = 0;
+    for (int i = 31; i >= 0; --i) {
+        r = (r << 1) | ((n >> i) & 1u);
+        if (r >= d) r -= d;
+    }
+    return r;
+}
+struct NodoMappa { const NodoMappa* prossimo; const void* ignoto; u32 chiave; const unsigned char* valore; };
+struct MappaHmi { const NodoMappa* const* secchi; u32 quanti; };
+int boolDellaMappa(const void* mappa, u32 chiave) {
+    if (!mappa) return -1;
+    const MappaHmi* m = static_cast<const MappaHmi*>(mappa);
+    if (!m->secchi || !m->quanti || m->quanti >= 0x80000000u) return -1;
+    const NodoMappa* nodo = m->secchi[restoDivisione((chiave >> 4) | (chiave << 28), m->quanti)];
+    for (u32 giri = 0; nodo && giri < 64; nodo = nodo->prossimo, ++giri) {
+        if (nodo->chiave != chiave) continue;
+        return nodo->valore ? (nodo->valore[4] ? 1 : 0) : -1;
+    }
+    return -1;
+}
+// a page that opens: the menu reads the stick and the car, the preview prepares the chosen file, the restore page
+// reads the car (the work starts in the tick, in the plugin thread)
+u32 g_ultimaPagina = 0, g_oraUltimaPagina = 0;
+void paginaAperta(u32 stato) {
+    u32 ora = adessoMs();
+    // the same page reported twice (focus event of the state and selectAction of its first row): once
+    if (stato == g_ultimaPagina && ora - g_oraUltimaPagina < 1500) return;
+    g_ultimaPagina = stato;
+    g_oraUltimaPagina = ora;
+    if (stato == kStatoMenu) {
+        leggiChiavetta();
+        mostraMenu();
+        g_vuoleScan = true;
+    } else if (stato == kStatoAnteprima) {
+        riga(kModAnte0 + 1, "Installa questa immagine");
+        if (g_scelto < 0 || g_scelto >= (int)g_nFile) { riga(kModAnte0, "Nessun file scelto: torna indietro e scegli un PNG"); return; }
+        bool giaInCorso = g_lavoro == L_PREPARE && uguali(g_preparato, g_file[g_scelto]);
+        if (!giaInCorso && (!uguali(g_preparato, g_file[g_scelto]) || !g_pronto)) { g_pronto = false; g_vuolePrepare = true; }
+    } else if (stato == kStatoInstalla) {
+        g_app->updateModel(kModInstalla, false);
+        if (!g_pronto && g_lavoro != L_APPLY) riga(kModAnte0 + 2, g_lavoro == L_PREPARE ? "Aspetta l'anteprima" : " ");
+    } else if (stato == kStatoRipristino) {
+        riga(kModRipr0 + 1, " ");
+        mostraRipristino();
+        g_app->updateModel(kModRimetti, false);
+        g_vuoleScan = true;
+    }
+}
+bool appEventoMappa(bmw::PluginApp* self, unsigned stato, unsigned evento, const void* mappa) {
+    if (evento == 1) {
+        int valore = boolDellaMappa(mappa, 4);
+        scriviLog("HMI: state %u focus %d", stato, valore);
+        if (valore == 1) paginaAperta(stato);
+    }
+    typedef bool (*Base)(bmw::PluginApp*, unsigned, unsigned, const void*);
+    return g_eventoBase ? reinterpret_cast<Base>(g_eventoBase)(self, stato, evento, mappa) : false;
+}
+
+// ---- actions --------------------------------------------------------------------------------------------------
+// the object of the delegate is the action id (never 0: in MINI Sport s1 an object 0 never reached the plugin)
+bool azione(void* oggetto, const bmw::Parcel&) {
+    u32 id = (u32)(unsigned long)oggetto;
+    scriviLog("action %u", id);
+    if (id == kSelMenu0) {                                              // first row of the menu: the menu opened
+        paginaAperta(kStatoMenu);
+    } else if (id >= kSelMenu0 + 1 && id <= kSelMenu0 + kMaxFile) {    // focus on a file row
+        g_scelto = (int)(id - kSelMenu0 - 1);
+    } else if (id == kSelAnte0) {
+        paginaAperta(kStatoAnteprima);
+    } else if (id == kSelInstalla) {
+        paginaAperta(kStatoInstalla);
+    } else if (id == kSelRipr0) {
+        paginaAperta(kStatoRipristino);
+    } else if (id == kAzInstalla) {
+        if (g_pronto) { g_vuoleApply = true; g_app->updateModel(kModInstalla, true); riga(kModAnte0 + 2, "Installazione in corso..."); }
+        else { g_app->updateModel(kModInstalla, false); riga(kModAnte0 + 2, g_lavoro == L_PREPARE ? "Aspetta l'anteprima" : "Niente da installare: torna indietro e scegli un PNG"); }
+    } else if (id == kAzRimetti) {
+        if (g_scanFatto && g_modificate == 0) { g_app->updateModel(kModRimetti, false); riga(kModRipr0 + 1, "Niente da rimettere: sono gia' quelle di fabbrica"); }
+        else { g_vuoleRestore = true; g_app->updateModel(kModRimetti, true); riga(kModRipr0 + 1, "Ripristino in corso..."); }
+    }
+    return true;
+}
+
+// ---- life cycle ------------------------------------------------------------------------------------------------
+const u32 kAzioni[] = {20, 21, 22, 23, 24, 25, 26, 30, 31, 32, 33, 34, kAzInstalla, kAzRimetti, kNoOp};
+
+bool appOnInit(bmw::PluginApp* self) {
+    for (u32 i = 0; i < sizeof(kAzioni) / sizeof(kAzioni[0]); ++i) {
+        bmw::DelegatoAzione d;
+        d.oggetto = (void*)(unsigned long)kAzioni[i];
+        d.funzione = &azione;
+        self->addHandler(kAzioni[i], d);
+    }
+    bool ok = self->onInit();
+    scriviLog("onInit base -> %d", (int)ok);
+    g_inizio = adessoMs();
+    for (u32 i = 0; i < kNumModelli; ++i) g_testo[i][0] = 0;
+    mostraMenu();
+    riga(kModAnte0, " ");
+    riga(kModAnte0 + 1, "Installa questa immagine");
+    riga(kModAnte0 + 2, " ");
+    riga(kModRipr0 + 1, " ");
+    g_app->updateModel(kModInstalla, false);
+    g_app->updateModel(kModRimetti, false);
+    avviaGiro(self);
+    return ok;
+}
+void appOnError(bmw::PluginApp*, u32 code, const bmw::BasicString<char>& text) {
+    const char* s = text.raw();
+    scriviLog("onError %u: %s", code, s ? s : "(null)");
+}
+void appOnFinalize(bmw::PluginApp* self) {
+    scriviLog("onFinalize");
+    g_finito = true;
+    self->onFinalize();
+}
+
+bmw::PluginApp* creaApp(bmw::IDispatcher& dispatcher, const char* name, const bmw::Bundle& params, const bmw::Bundle& config) {
+    scriviLog("create(%s) %s %s", name ? name : "(null)", NOME_PLUGIN, VERSIONE);
+    if (access(kDisable, F_OK_Q) == 0) { scriviLog("off: %s exists", kDisable); return 0; }
+    int avvii = leggiNumero(kAvvii);
+    if (avvii >= (int)kMaxAvvii) {
+        scriviLog("off: %d starts without reaching %u s (delete %s to try again)", avvii, kSecondiSano, kAvvii);
+        return 0;
+    }
+    scriviNumero(kAvvii, avvii + 1);
+    if (g_app) { scriviLog("create: already created"); return 0; }
+    void* mem = malloc(bmw::kPluginAppStorage);
+    if (!mem) return 0;
+    memset(mem, 0, bmw::kPluginAppStorage);
+    bmw::PluginApp* app = new (mem) bmw::PluginApp(dispatcher, bmw::BasicString<char>(name ? name : NOME_PLUGIN), 1, 0,
+                                                   bmw::RHMI_INTERFACE_VERSION_1, params, config);
+    void** base = *reinterpret_cast<void***>(app);
+    memcpy(g_vtbl, base - 2, sizeof(g_vtbl));
+    g_vtbl[2 + kSlotOnInit]     = reinterpret_cast<void*>(&appOnInit);
+    g_vtbl[2 + kSlotOnError]    = reinterpret_cast<void*>(&appOnError);
+    g_vtbl[2 + kSlotOnFinalize] = reinterpret_cast<void*>(&appOnFinalize);
+    g_eventoBase = g_vtbl[2 + kSlotEventoMappa];
+    g_vtbl[2 + kSlotEventoMappa] = reinterpret_cast<void*>(&appEventoMappa);
+    *reinterpret_cast<void***>(app) = g_vtbl + 2;
+    g_app = app;
+    scriviLog("create: app %p, start no. %d", (void*)app, avvii + 1);
+    return app;
+}
+
+void distruggiApp(void* app) {
+    scriviLog("destroy(%p)", app);
+    if (!app) return;
+    g_finito = true;
+    void** vt = *reinterpret_cast<void***>(app);
+    reinterpret_cast<void (*)(void*)>(vt[1])(app);
+    if (app == g_app) g_app = 0;
+}
+
+} // namespace
+
+extern "C" {
+struct InfoPlugin {
+    u16 versionMajor;
+    u16 versionMinor;
+    const char* name;
+    const char* vendor;
+    u32 rhmiInterfaceVersion;
+    bmw::PluginApp* (*create)(bmw::IDispatcher&, const char*, const bmw::Bundle&, const bmw::Bundle&);
+    void (*destroy)(void*);
+};
+__attribute__((visibility("default"))) InfoPlugin pluginAppInfo = {
+    1, 0, NOME_PLUGIN, "DeathWalkeR", 1, &creaApp, &distruggiApp
+};
+}

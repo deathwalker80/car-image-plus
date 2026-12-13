@@ -4,7 +4,7 @@
   - the live files are hard links to the repository copies (as on the car): after apply the repository copies are
     byte-for-byte the same as before, the live ones are new files;
   - factory copies: the auto-hero 1 kit backup wins over a repository copy that the kit overwrote through the hard link;
-  - prepare: auto (exact for a 512x256 picture, fitted for another size), exact refused for wrong sizes, opaque refused;
+  - prepare: auto (exact for a 512x256 picture, fitted for another size), exact refused for wrong sizes, opaque refused (auto; --mode exact keeps it);
   - apply refuses a prepared folder changed after the preparation, or prepared for another car;
   - restore puts every factory file back; probation: 3 short starts restore by themselves, healthy starts end it;
   - BMW F22: the My vehicle picture (378 x 243) under bmw/ and bmwm/.
@@ -104,7 +104,7 @@ modes = [rep.get(f"t{i}.mode") for i in range(4)]
 check("prepare own big exact everywhere", modes == ["esatta"] * 4, modes)
 check("preview written", os.path.exists(os.path.join(work, "preview.png")), rep)
 pv = Image.open(os.path.join(work, "preview.png"))
-check("preview size", pv.size == (1040, 270), pv.size)
+check("preview size", pv.size == (860, 223), pv.size)
 pv.save("/tmp/cip_preview_exact.png")
 same_px = Image.open(os.path.join(work, "t0.png")).convert("RGBA").tobytes() == Image.open(OWN_BIG).convert("RGBA").tobytes()
 check("exact keeps the pixels", same_px)
@@ -166,6 +166,11 @@ op = os.path.join(root, "opaque.png")
 Image.new("RGB", (900, 400), (10, 120, 30)).save(op)
 rc, rep = tool(root, "prepare", op, work)
 check("opaque refused", rc == 11 and "sfondo non trasparente" in rep.get("t0.result", ""), rep)
+Image.new("RGB", (512, 256), (200, 40, 40)).save(op)
+rc, rep = tool(root, "prepare", op, os.path.join(root, "w-op2"))
+check("opaque 512x256 refused in auto", rc == 11 and "sfondo non trasparente" in rep.get("t0.result", ""), rep)
+rc, rep = tool(root, "prepare", op, os.path.join(root, "w-op3"), "--mode", "exact")
+check("opaque 512x256 kept with --mode exact", rc == 0 and rep.get("t0.mode") == "esatta", rep)
 bad = os.path.join(root, "bad.png")
 data = bytearray(b(OWN_BIG))
 data[5000] ^= 0xFF

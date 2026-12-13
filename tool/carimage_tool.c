@@ -518,6 +518,12 @@ static int do_prepare(const char* src, const char* dir, const char* mode) {
         const char* how;
         out.px = 0;
         if (!t->factory) { kv("t%u.result=nessuna immagine di fabbrica: saltata", i); continue; }
+        if (cit_eq(mode, "auto") && sw == t->w && sh == t->h && !transparent) {
+            /* the right size but no transparent background: the tile would show a box instead of the car. Only
+               --mode exact puts it in as it is */
+            kv("t%u.result=%s", i, ci_error_text(CI_E_OPAQUE));
+            continue;
+        }
         if ((cit_eq(mode, "exact") || cit_eq(mode, "auto")) && sw == t->w && sh == t->h) {
             how = "esatta";
             out.w = sw; out.h = sh; out.px = (ci_u8*)ci_malloc(sw * sh * 4);
@@ -574,9 +580,18 @@ static int do_prepare(const char* src, const char* dir, const char* mode) {
                 if (d2) ci_free(d2);
             }
             {
+                /* the page of the plugin has 346 px of height under the title: the preview is reduced to 860x223
+                   to leave room for two rows under it */
                 ci_u8* png = 0;
                 ci_u32 pn = 0;
-                if (ci_png_encode(&pv, &png, &pn) == CI_OK) {
+                ci_img small;
+                ci_box all;
+                all.x0 = 0; all.y0 = 0; all.x1 = pv.w; all.y1 = pv.h;
+                if (ci_resample(&pv, &all, 860, 223, &small) == CI_OK) {
+                    ci_free(pv.px);
+                    pv = small;
+                }
+                if (pv.w == 860 && ci_png_encode(&pv, &png, &pn) == CI_OK) {
                     snprintf(p, sizeof p, "%s/preview.png", dir);
                     if (cit_write_file(p, png, pn) == 0) kv("preview=%s", p);
                     ci_free(png);
@@ -696,6 +711,14 @@ static int do_apply(const char* dir) {
     return 0;
 }
 
+static int fine(int r) {
+    kv("exit=%d", r);
+    kv("done=1");
+    if (g_out >= 0) close(g_out);
+    g_out = -1;
+    return r;
+}
+
 static int parse_args(int argc, char** argv, const char** a1, const char** a2, const char** mode, const char** out) {
     int i, pos = 0;
     for (i = 2; i < argc; ++i) {
@@ -738,23 +761,20 @@ int main(int argc, char** argv) {
             else probation_write(0, healthy);
         }
         kv("result=ok");
-        if (g_out >= 0) close(g_out);
-        return 0;
+        return fine(0);
     }
     if (cit_eq(cmd, "started")) {
         int pending, healthy;
         if (!probation_read(&pending, &healthy)) {        /* no new picture on probation: nothing to do, no scan */
             kv("result=ok");
-            if (g_out >= 0) close(g_out);
-            return 0;
+            return fine(0);
         }
         ++pending;
         lg("probation: start %d without reaching a minute", pending);
         if (pending < 3) {
             probation_write(pending, healthy);
             kv("result=ok");
-            if (g_out >= 0) close(g_out);
-            return 0;
+            return fine(0);
         }
         lg("probation: 3 short starts in a row, factory pictures back");
     }
@@ -762,8 +782,7 @@ int main(int argc, char** argv) {
         kv("result=error");
         kv("message=telaio dell'auto non trovato in carplay.ini (riga Model=)");
         lg("series not found");
-        if (g_out >= 0) close(g_out);
-        return 12;
+        return fine(12);
     }
     scan_targets();
     report_targets();
@@ -772,8 +791,7 @@ int main(int argc, char** argv) {
     if (g_nt == 0) {
         kv("result=error");
         kv("message=nessuna immagine dell'auto %s trovata nell'HMI", g_series);
-        if (g_out >= 0) close(g_out);
-        return 12;
+        return fine(12);
     }
     if (cit_eq(cmd, "scan")) {
         kv("result=ok");
@@ -792,6 +810,5 @@ int main(int argc, char** argv) {
         r = 2;
     }
     lg("end %s: %d", cmd, r);
-    if (g_out >= 0) close(g_out);
-    return r;
+    return fine(r);
 }

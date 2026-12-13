@@ -1,0 +1,9 @@
+name=CarImagePlus
+title=Car Image Plus
+version=0.1.0
+group=nbt-evo-apps
+brands=mini bmw
+variants=mini bmw
+dest=plugin
+reset=CarImagePlus.avvii
+disable_file=/opt/aa/carimageplus.disable

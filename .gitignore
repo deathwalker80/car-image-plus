@@ -3,3 +3,5 @@ plugin/out/
 win/**/bin/
 win/**/obj/
 *.pyc
+plugin/pacchetto/
+plugin/link/*.so
