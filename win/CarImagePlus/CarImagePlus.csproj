@@ -1,0 +1,54 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <LangVersion>12.0</LangVersion>
+    <RootNamespace>CarImagePlus</RootNamespace>
+    <AssemblyName>Car-Image-Plus</AssemblyName>
+    <Product>Car Image Plus</Product>
+    <Company>DeathWalkeR</Company>
+    <Authors>DeathWalkeR</Authors>
+    <Copyright>Copyright (c) 2026 DeathWalkeR</Copyright>
+    <Version>0.1.0</Version>
+    <AssemblyVersion>0.1.0.0</AssemblyVersion>
+    <FileVersion>0.1.0.0</FileVersion>
+    <InformationalVersion>0.1.0</InformationalVersion>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <ApplicationIcon>Assets\CarImagePlus.ico</ApplicationIcon>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>true</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+    <DebugType>embedded</DebugType>
+    <SatelliteResourceLanguages>en;it</SatelliteResourceLanguages>
+    <!-- carimage-tool embedded in the exe: the ARM one of tool/build.sh (another file only for the screenshots of the
+         build machine, -p:ToolBinary=...) -->
+    <ToolBinary Condition="'$(ToolBinary)' == ''">..\..\tool\out\carimage-tool</ToolBinary>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="Assets\CarImagePlus.png" LogicalName="CarImagePlus.png" />
+    <!-- carimage-tool for the head unit (ARM, QNX), built by tool/build.sh: the same program the plugin starts -->
+    <EmbeddedResource Include="$(ToolBinary)" LogicalName="carimage-tool" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- 2024.2.0 is the last SSH.NET with ssh-dss host keys (needed by some NBT EVO head units; 2026.0.0 has no DSA). -->
+    <PackageReference Include="SSH.NET" Version="2024.2.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Both advisories are about ScpClient only (remote path quoting, recursive download names).
+         This program never uses ScpClient: files go through SshCommand stdin/stdout and are checked byte for byte. -->
+    <NuGetAuditSuppress Include="https://github.com/advisories/GHSA-mggc-4xg6-vcxf" />
+    <NuGetAuditSuppress Include="https://github.com/advisories/GHSA-q939-rpr3-3284" />
+  </ItemGroup>
+
+</Project>

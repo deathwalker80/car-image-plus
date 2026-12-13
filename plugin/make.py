@@ -237,7 +237,7 @@ def pagina(titolo, righe, icona_im=None, immagine=None, focus=0, marca="mini"):
     d = ImageDraw.Draw(im)
     d.text((40, 18), titolo, font=font(30), fill=(235, 235, 235))
     if icona_im is not None:
-        im.paste(icona_im, (1180, 10), icona_im)
+        im.paste(icona_im, (1280 - icona_im.width - 24, 10), icona_im)
     y0 = 74
     if immagine is not None:
         im.paste(immagine.convert("RGB"), (ANTE_X, ANTE_Y))

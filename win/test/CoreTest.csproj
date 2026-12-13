@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- End-to-end test of the core of Car Image Plus (HeadUnit, CarTool) against the fake head unit of fake-hu-setup.sh,
+       with the PC build of carimage-tool embedded in place of the ARM one. Linux, not shipped. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <LangVersion>12.0</LangVersion>
+    <RootNamespace>CarImagePlus</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\CarImagePlus\Core\*.cs" />
+    <EmbeddedResource Include="/tmp/cip_tool_pc" LogicalName="carimage-tool" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="SSH.NET" Version="2024.2.0" />
+  </ItemGroup>
+  <ItemGroup>
+    <NuGetAuditSuppress Include="https://github.com/advisories/GHSA-mggc-4xg6-vcxf" />
+    <NuGetAuditSuppress Include="https://github.com/advisories/GHSA-q939-rpr3-3284" />
+  </ItemGroup>
+</Project>
