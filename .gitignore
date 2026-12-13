@@ -1,0 +1,5 @@
+tool/out/
+plugin/out/
+win/**/bin/
+win/**/obj/
+*.pyc
