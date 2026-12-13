@@ -222,6 +222,17 @@ rc, rep = tool(root3, "prepare", src, os.path.join(root3, "w"))
 check("BMW fit", rc == 0 and rep.get("prepared") == "2", rep)
 Image.open(os.path.join(root3, "w", "preview.png")).save("/tmp/cip_preview_bmw.png")
 
+# ---- the Model= line in its shortest forms (request 1800 of the emulator: "Model=F60" was refused), and wrong ones
+for line, ok in [("Model=F60\n", True), ("Model=F60", True), ("Model=F60\r\n", True), ("[General]\r\nModel=F60-NBTEvo-0717\r\n", True),
+                 ("Model=F601\n", False), ("Model=f60\n", False), ("Model=F6\n", False), ("model=F60\n", False), ("Manufacturer=BMW\n", False)]:
+    rootm = mini_root()
+    open(os.path.join(rootm, "var/opt/conn/carplay/carplay.ini"), "w", newline="").write(line)
+    rc, rep = tool(rootm, "scan")
+    good = rc == 0 and rep.get("series") == "F60" and rep.get("targets") == "4"
+    bad = rc == 12 and "carplay.ini" in rep.get("message", "")
+    check("carplay.ini " + repr(line) + (" accepted" if ok else " refused"), good if ok else bad, rep)
+    shutil.rmtree(rootm)
+
 # ---- no carplay.ini
 root4 = mini_root()
 os.unlink(os.path.join(root4, "var/opt/conn/carplay/carplay.ini"))

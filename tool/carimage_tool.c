@@ -262,10 +262,14 @@ static int cit_series_from_ini(const char* path) {
         while (i < n && b[i] != '\n') ++i;
         e = i;
         if (i < n) ++i;
-        if (e - s > 9 && b[s] == 'M' && b[s + 1] == 'o' && b[s + 2] == 'd' && b[s + 3] == 'e' && b[s + 4] == 'l' && b[s + 5] == '=') {
+        /* "Model=" and at least the 3 characters of the series: "Model=F60" alone is a valid line too (9 characters) */
+        if (e - s >= 9 && b[s] == 'M' && b[s + 1] == 'o' && b[s + 2] == 'd' && b[s + 3] == 'e' && b[s + 4] == 'l' && b[s + 5] == '=') {
             const ci_u8* v = b + s + 6;
-            /* F60, G30, I12, RR4... : a letter and two digits (as MTools) */
-            if (((v[0] >= 'A' && v[0] <= 'Z')) && v[1] >= '0' && v[1] <= '9' && v[2] >= '0' && v[2] <= '9') {
+            ci_u8 after = (s + 9 < e) ? v[3] : 0;
+            /* F60, G30, I12: a letter and two digits (as MTools), then the end of the line or a character that is not a
+               letter or a digit ("Model=F60-NBTEvo-0717", "Model=F60\r"); "Model=F601" is not a series */
+            if (((v[0] >= 'A' && v[0] <= 'Z')) && v[1] >= '0' && v[1] <= '9' && v[2] >= '0' && v[2] <= '9'
+                && !((after >= '0' && after <= '9') || (after >= 'A' && after <= 'Z') || (after >= 'a' && after <= 'z'))) {
                 ci_u32 k, l = e - s - 6;
                 g_series[0] = (char)v[0]; g_series[1] = (char)v[1]; g_series[2] = (char)v[2]; g_series[3] = 0;
                 if (l > 60) l = 60;
