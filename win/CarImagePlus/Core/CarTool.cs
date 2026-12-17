@@ -106,7 +106,6 @@ namespace CarImagePlus.Core
     {
         public string Series { get; set; } = "";
         public string SeriesFrom { get; set; } = "";
-        public bool SystemWritable { get; set; }
         public List<Target> Targets { get; } = new List<Target>();
 
         public int Changed
@@ -122,6 +121,8 @@ namespace CarImagePlus.Core
         public string Result { get; set; } = "";
         /// <summary>esatta | adattata</summary>
         public string Mode { get; set; } = "";
+        /// <summary>Made from the second PNG (the small pictures of the tile, when two PNG were chosen).</summary>
+        public bool FromSmall { get; set; }
         public byte[]? Png { get; set; }
 
         public bool Ok
@@ -135,6 +136,10 @@ namespace CarImagePlus.Core
         public string Source { get; set; } = "";
         public string SourceSize { get; set; } = "";
         public bool SourceTransparent { get; set; }
+        /// <summary>Second PNG for the small pictures of the tile ("" when one PNG is used for all).</summary>
+        public string SmallSource { get; set; } = "";
+        public string SmallSize { get; set; } = "";
+        public bool SmallTransparent { get; set; }
         public List<Prepared> Items { get; } = new List<Prepared>();
         public string Message { get; set; } = "";
         public bool Ok { get; set; }
@@ -233,7 +238,6 @@ namespace CarImagePlus.Core
             {
                 Series = rep.Get("series"),
                 SeriesFrom = rep.Get("series_from"),
-                SystemWritable = rep.Get("system_writable") == "1",
             };
             int n = rep.Int("targets");
             for (int i = 0; i < n; i++)
@@ -276,22 +280,37 @@ namespace CarImagePlus.Core
             return dir;
         }
 
-        /// <summary>Sends the PNG of the PC to the head unit and lets carimage-tool prepare the new pictures (nothing installed).</summary>
-        public Preparation Prepare(string pngPath, string mode, CarState st)
+        /// <summary>
+        /// Sends the PNG of the PC to the head unit and lets carimage-tool prepare the new pictures (nothing installed).
+        /// With smallPath the small pictures of the tile are made from that second PNG (carimage-tool prepare --small),
+        /// all the others from pngPath; without it every picture comes from pngPath.
+        /// </summary>
+        public Preparation Prepare(string pngPath, string? smallPath, string mode, CarState st)
         {
             byte[] src = File.ReadAllBytes(pngPath);
-            if (src.Length > 32 * 1024 * 1024)
+            byte[]? small = smallPath != null ? File.ReadAllBytes(smallPath) : null;
+            if (src.Length > 32 * 1024 * 1024 || (small != null && small.Length > 32 * 1024 * 1024))
             {
                 throw new StepException(L.T("Il PNG supera i 32 MB.", "The PNG is over 32 MB."));
             }
             string remote = HeadUnit.Stage + "/sorgente.png";
             _hu.Upload(src, remote);
-            ToolReport rep = Run("prepare " + remote + " " + WorkDir + " --mode " + mode, 300);
+            string cmd = "prepare " + remote + " " + WorkDir + " --mode " + mode;
+            if (small != null)
+            {
+                string remote2 = HeadUnit.Stage + "/sorgente-piccola.png";
+                _hu.Upload(small, remote2);
+                cmd += " --small " + remote2;
+            }
+            ToolReport rep = Run(cmd, 300);
             var p = new Preparation
             {
                 Source = pngPath,
                 SourceSize = rep.Get("src.size"),
                 SourceTransparent = rep.Get("src.transparent") == "1",
+                SmallSource = smallPath ?? "",
+                SmallSize = rep.Get("src2.size"),
+                SmallTransparent = rep.Get("src2.transparent") == "1",
                 Message = rep.Get("message"),
                 Ok = rep.Ok,
             };
@@ -302,6 +321,7 @@ namespace CarImagePlus.Core
                     Target = t,
                     Result = rep.Get("t" + t.Index + ".result"),
                     Mode = rep.Get("t" + t.Index + ".mode"),
+                    FromSmall = rep.Get("t" + t.Index + ".source") == "piccola",
                 };
                 if (it.Ok)
                 {

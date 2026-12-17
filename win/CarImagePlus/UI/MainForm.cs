@@ -23,6 +23,8 @@ namespace CarImagePlus.UI
         private CarState? _car;
         private Preparation? _prep;
         private string _pngPath = "";
+        private string _smallPath = "";
+        private bool _two;
         private bool _busy;
 
         private readonly List<Button> _actions = new List<Button>();
@@ -35,7 +37,10 @@ namespace CarImagePlus.UI
         private TextBox _host = null!;
         private TextBox _password = null!;
         private Label _png = null!;
+        private Label _pngSmall = null!;
         private Label _pngInfo = null!;
+        private RadioButton _oneOnly = null!;
+        private RadioButton _twoPng = null!;
         private RadioButton _modeAuto = null!;
         private RadioButton _modeFit = null!;
         private RadioButton _modeExact = null!;
@@ -278,9 +283,22 @@ namespace CarImagePlus.UI
         {
             var f = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, BackColor = Theme.Panel };
             f.Controls.Add(Theme.Label(L.T("Immagine nuova", "New picture"), Theme.Bold, Theme.Dim));
-            _png = Theme.Label(_pngPath.Length > 0 ? Path.GetFileName(_pngPath) : L.T("nessun PNG scelto", "no PNG chosen"));
+            // one PNG for every picture (the small ones made from it, as the plug-in in the car does) or two: the big one
+            // and the small one of the tile (their own radio group, apart from the way to put them in)
+            var count = new FlowLayoutPanel { AutoSize = true, WrapContents = false, BackColor = Theme.Panel, Margin = new Padding(0, 0, 0, 2) };
+            _oneOnly = Theme.Radio(L.T("Un PNG per tutte", "One PNG for all"), !_two);
+            _twoPng = Theme.Radio(L.T("Due PNG", "Two PNG"), _two);
+            _twoPng.CheckedChanged += (s, e) => SetTwo(_twoPng.Checked);       // _twoPng changes whichever is clicked
+            count.Controls.Add(_oneOnly);
+            count.Controls.Add(_twoPng);
+            f.Controls.Add(count);
+            _png = Theme.Label("");
             _png.MaximumSize = new Size(300, 0);
             f.Controls.Add(_png);
+            _pngSmall = Theme.Label("");
+            _pngSmall.MaximumSize = new Size(300, 0);
+            f.Controls.Add(_pngSmall);
+            ShowNames();
             _pngInfo = Theme.Label("", Theme.Small, Theme.Dim);
             _pngInfo.MaximumSize = new Size(300, 0);
             f.Controls.Add(_pngInfo);
@@ -291,13 +309,44 @@ namespace CarImagePlus.UI
             f.Controls.Add(_modeAuto);
             f.Controls.Add(_modeFit);
             f.Controls.Add(_modeExact);
-            var how = Theme.Label(L.T("Automatica: con le misure giuste e lo sfondo trasparente resta com'e', se no viene adattata al posto dell'auto di fabbrica. "
-                + "Esatta: solo con le misure giuste, anche senza sfondo trasparente.",
-                "Automatic: with the right size and a transparent background it stays as it is, otherwise it is fitted to the place of the factory car. "
-                + "Exact: only with the right size, even without a transparent background."), Theme.Small, Theme.Dim);
-            how.MaximumSize = new Size(300, 0);
-            f.Controls.Add(how);
             return CardShell(f, new Padding(0));
+        }
+
+        /// <summary>The names of the chosen PNG: one for all, or the big one and the small one.</summary>
+        private void ShowNames()
+        {
+            string none = L.T("nessun PNG scelto", "no PNG chosen");
+            string big = _pngPath.Length > 0 ? Path.GetFileName(_pngPath) : none;
+            if (!_two)
+            {
+                _png.Text = big;
+                _pngSmall.Text = L.T("Piccola: fatta dallo stesso PNG", "Small: made from the same PNG");
+                _pngSmall.ForeColor = Theme.Dim;
+                return;
+            }
+            _png.Text = L.T("Grande: ", "Big: ") + big;
+            _pngSmall.Text = L.T("Piccola: ", "Small: ") + (_smallPath.Length > 0 ? Path.GetFileName(_smallPath) : L.T("da scegliere (Scegli il PNG...)", "to choose (Choose the PNG...)"));
+            _pngSmall.ForeColor = _smallPath.Length > 0 ? Theme.Text : Theme.Warn;
+        }
+
+        private void SetTwo(bool two)
+        {
+            if (two == _two)
+            {
+                return;
+            }
+            if (_busy)                                  // the head unit is working on the old choice: it stays
+            {
+                _twoPng.Checked = _two;
+                _oneOnly.Checked = !_two;
+                return;
+            }
+            _two = two;
+            _prep = null;
+            _pngInfo.Text = "";
+            ShowNames();
+            ShowPreparation();
+            Log.Write(two ? "Due PNG: grande e piccola" : "Un PNG per tutte (la piccola fatta dallo stesso PNG)");
         }
 
         private static Control CardShell(Control inner, Padding margin)
@@ -374,30 +423,51 @@ namespace CarImagePlus.UI
             BeginInvoke(new Action(ShowCar));
         }
 
+        /// <summary>One PNG: one dialog. Two PNG: the big one, then the small one.</summary>
         private void DoChoose()
+        {
+            string? big = AskPng(_two ? L.T("PNG della vettura grande (meglio con lo sfondo trasparente)", "PNG of the big car (best with a transparent background)")
+                : L.T("PNG dell'auto (meglio con lo sfondo trasparente)", "PNG of the car (best with a transparent background)"));
+            if (big == null)
+            {
+                return;
+            }
+            _pngPath = big;
+            Log.Write((_two ? "PNG scelto per la vettura grande: " : "PNG scelto: ") + _pngPath + " (" + new FileInfo(_pngPath).Length + " byte, sha256 " + Hash.Sha256File(_pngPath) + ")");
+            if (_two)
+            {
+                string? small = AskPng(L.T("PNG della vettura piccola (meglio con lo sfondo trasparente)", "PNG of the small car (best with a transparent background)"));
+                _smallPath = small ?? "";
+                if (small != null)
+                {
+                    Log.Write("PNG scelto per la vettura piccola: " + _smallPath + " (" + new FileInfo(_smallPath).Length + " byte, sha256 " + Hash.Sha256File(_smallPath) + ")");
+                }
+            }
+            _prep = null;
+            ShowNames();
+            _pngInfo.Text = "";
+            ShowPreparation();
+            if (_hu != null && _hu.Connected && _car != null && (!_two || _smallPath.Length > 0))
+            {
+                DoPrepare();
+            }
+        }
+
+        private string? AskPng(string title)
         {
             using var d = new OpenFileDialog
             {
-                Title = L.T("PNG dell'auto (meglio con lo sfondo trasparente)", "PNG of the car (best with a transparent background)"),
+                Title = title,
                 Filter = "PNG (*.png)|*.png",
                 InitialDirectory = Directory.Exists(_settings.LastFolder) ? _settings.LastFolder : Environment.GetFolderPath(Environment.SpecialFolder.MyPictures),
             };
             if (d.ShowDialog(this) != DialogResult.OK)
             {
-                return;
+                return null;
             }
-            _pngPath = d.FileName;
             _settings.LastFolder = Path.GetDirectoryName(d.FileName) ?? "";
             _settings.Save();
-            _prep = null;
-            _png.Text = Path.GetFileName(_pngPath);
-            _pngInfo.Text = "";
-            ShowPreparation();
-            Log.Write("PNG scelto: " + _pngPath + " (" + new FileInfo(_pngPath).Length + " byte, sha256 " + Hash.Sha256File(_pngPath) + ")");
-            if (_hu != null && _hu.Connected && _car != null)
-            {
-                DoPrepare();
-            }
+            return d.FileName;
         }
 
         private void DoPrepare()
@@ -407,12 +477,18 @@ namespace CarImagePlus.UI
                 Warn(L.T("Prima scegli il PNG.", "Choose the PNG first."));
                 return;
             }
+            if (_two && _smallPath.Length == 0)
+            {
+                Warn(L.T("Hai scelto due PNG: scegli anche quello della vettura piccola (Scegli il PNG...).", "Two PNG chosen: choose the one of the small car too (Choose the PNG...)."));
+                return;
+            }
             if (_hu == null || !_hu.Connected)
             {
                 Warn(L.T("Prima collega la testata (Collega).", "Connect the head unit first (Connect)."));
                 return;
             }
             string path = _pngPath;
+            string? smallPath = _two ? _smallPath : null;
             string mode = Mode;
             _prep = null;
             ShowPreparation();
@@ -427,7 +503,7 @@ namespace CarImagePlus.UI
                 CarState car = _car ?? throw new StepException(L.T("Auto non letta.", "Car not read."));
                 try
                 {
-                    _prep = tool.Prepare(path, mode, car);
+                    _prep = tool.Prepare(path, smallPath, mode, car);
                 }
                 finally
                 {
@@ -532,10 +608,20 @@ namespace CarImagePlus.UI
             {
                 return;
             }
-            _pngInfo.Text = _prep.SourceSize + (_prep.SourceTransparent ? L.T(", sfondo trasparente", ", transparent background") : L.T(", sfondo NON trasparente", ", background NOT transparent"));
+            string bg = _prep.SourceTransparent ? L.T(", sfondo trasparente", ", transparent background") : L.T(", sfondo NON trasparente", ", background NOT transparent");
+            if (_prep.SmallSource.Length == 0)
+            {
+                _pngInfo.Text = _prep.SourceSize + bg;
+            }
+            else
+            {
+                _pngInfo.Text = L.T("grande ", "big ") + _prep.SourceSize + (_prep.SourceTransparent ? "" : L.T(" NON trasparente", " NOT transparent"))
+                    + L.T(", piccola ", ", small ") + _prep.SmallSize + (_prep.SmallTransparent ? "" : L.T(" NON trasparente", " NOT transparent"));
+            }
             foreach (Prepared p in _prep.Items)
             {
-                string how = p.Mode == "esatta" ? L.T("tenuta com'e'", "kept as it is") : L.T("adattata al posto dell'auto", "fitted to the car's place");
+                string how = (p.Mode == "esatta" ? L.T("tenuta com'e'", "kept as it is") : L.T("adattata al posto dell'auto", "fitted to the car's place"))
+                    + (p.FromSmall ? L.T(" (PNG piccola)", " (small PNG)") : "");
                 _new.Add(p.Png, p.Target.Label, p.Ok ? how : p.Result, p.Ok ? Theme.Good : Theme.Bad);
             }
         }

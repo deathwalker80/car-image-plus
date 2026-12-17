@@ -25,6 +25,7 @@ cp -a "$T"/. /
 rm -rf "$T"
 mkdir -p /opt/hmi/ID5/data/ro/Plugins/CarImagePlus /mnt/umass0/car-image
 cp /tmp/cip_tool_pc /opt/hmi/ID5/data/ro/Plugins/CarImagePlus/carimage-tool
+cp pacchetto/CarImagePlus/ripristina.png pacchetto/CarImagePlus/ripristina-sel.png pacchetto/CarImagePlus/segno.png /opt/hmi/ID5/data/ro/Plugins/CarImagePlus/
 python3 - <<'PY'
 from PIL import Image
 U = "/mnt/user-data/uploads/auto-hero/id6_f60_herographic.png"
@@ -37,6 +38,8 @@ open(D + "d-rotta.png", "wb").write(open(U, "rb").read()[:3000])
 open(D + "leggimi.txt", "w").write("not a picture\n")
 PY
 ln -f /mnt/umass0/car-image/a-mia-f60.png /mnt/umass0/car-image/.nascosto.png
+cp /mnt/umass0/car-image/a-mia-f60.png /mnt/umass0/car-image/e-quinta.png
+cp /mnt/umass0/car-image/a-mia-f60.png /mnt/umass0/car-image/f-sesta.png
 echo "== whole run"; /tmp/cip_plugin_host
 echo "== disable file"; touch /opt/aa/carimageplus.disable; rm -f /dev/shmem/CarImagePlus.avvii; /tmp/cip_plugin_host spento; rm -f /opt/aa/carimageplus.disable
 echo "== 3 short starts"; echo 3 > /dev/shmem/CarImagePlus.avvii; /tmp/cip_plugin_host avvii

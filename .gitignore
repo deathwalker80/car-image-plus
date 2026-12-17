@@ -5,3 +5,4 @@ win/**/obj/
 *.pyc
 plugin/pacchetto/
 plugin/link/*.so
+plugin/anteprime/hu-*.png

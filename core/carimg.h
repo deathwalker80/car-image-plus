@@ -92,6 +92,22 @@ static const char* ci_error_text(int e) {
     }
 }
 
+/* the same errors in at most 30 characters, for a row of the iDrive (the head unit cuts longer texts) */
+static inline const char* ci_error_short(int e) {
+    switch (e) {
+    case CI_OK: return "ok";
+    case CI_E_NOT_PNG: return "non e' un PNG";
+    case CI_E_CRC: case CI_E_ZLIB: case CI_E_DATA: return "PNG rovinato";
+    case CI_E_HEADER: case CI_E_FORMAT: case CI_E_PALETTE: return "PNG di tipo non previsto";
+    case CI_E_TOO_BIG: return "troppo grande (max 4096 px)";
+    case CI_E_MEMORY: return "memoria insufficiente";
+    case CI_E_EMPTY: return "immagine vuota";
+    case CI_E_OPAQUE: return "sfondo non trasparente";
+    case CI_E_VERIFY: return "errore di scrittura";
+    default: return "errore sconosciuto";
+    }
+}
+
 /* ------------------------------------------------------------------------------------------------ checksums */
 static ci_u32 ci_crc_table[256];
 static int ci_crc_ready = 0;
@@ -871,26 +887,6 @@ static int ci_fit(const ci_img* src, const ci_box* factory_car, ci_u32 tw, ci_u3
     }
     ci_free(part.px);
     return CI_OK;
-}
-
-/* a preview for the iDrive page: background, the new big picture and the small one beside it (both drawn as the
- * HMI would draw them over a dark background). bw x bh output; the pictures are scaled to fit. */
-static void ci_blend(ci_img* dst, const ci_img* src, int ox, int oy) {
-    ci_u32 x, y;
-    for (y = 0; y < src->h; ++y) {
-        int ty = oy + (int)y;
-        if (ty < 0 || ty >= (int)dst->h) continue;
-        for (x = 0; x < src->w; ++x) {
-            int tx = ox + (int)x;
-            const ci_u8* s = src->px + (y * src->w + x) * 4;
-            ci_u8* d;
-            ci_u32 a = s[3], c;
-            if (tx < 0 || tx >= (int)dst->w || !a) continue;
-            d = dst->px + ((ci_u32)ty * dst->w + (ci_u32)tx) * 4;
-            for (c = 0; c < 3; ++c) d[c] = (ci_u8)((s[c] * a + d[c] * (255u - a) + 127u) / 255u);
-            d[3] = 255;
-        }
-    }
 }
 
 #endif

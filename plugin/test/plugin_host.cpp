@@ -90,81 +90,106 @@ int main(int argc, char** argv) {
 
     puts("== menu");
     apri(100, 20);
-    verifica(aspetta([] { return contiene(testo(441), "Auto F60"); }, 400), "row 0: " + testo(441));
-    verifica(contiene(testo(441), "4 immagini") && contiene(testo(441), "tutte di fabbrica"), "4 pictures, all factory");
+    verifica(aspetta([] { return testo(441) == "F60: immagini di fabbrica"; }, 400), "row 0: " + testo(441));
+    verifica(finta_byte(541) > 500, "row 0: thumbnail of the car now (" + std::to_string(finta_byte(541)) + " bytes)");
+    verifica(finta_byte(542) > 500 && finta_byte(543) > 100 && finta_byte(545) == 70, "rows 1-4: thumbnails of the good PNG, none for the broken one ("
+             + std::to_string(finta_byte(542)) + ", " + std::to_string(finta_byte(543)) + ", " + std::to_string(finta_byte(545)) + ")");
+    verifica(finta_byte(547) > 500, "row 6: restore icon");
     verifica(testo(442) == "a-mia-f60.png" && testo(443) == "b-opaca.png" && testo(444) == "c-grande.png" && testo(445) == "d-rotta.png",
              "files of the stick in name order: " + testo(442) + " | " + testo(443) + " | " + testo(444) + " | " + testo(445));
-    verifica(testo(447) == "Rimetti le immagini di fabbrica", "row 6: restore");
+    verifica(testo(446) == "+2 altri PNG: ne mostro 4", "6 PNG: 4 shown and the row of the others: " + testo(446));
+    verifica(testo(447) == "Rimetti quelle di fabbrica", "row 6: restore");
+    {   // the mark of the row with the focus: its icon from sel/ (or segno.png), the others without
+        const std::string T = "/var/opt/carimageplus/thumbs/", P = "/opt/hmi/ID5/data/ro/Plugins/CarImagePlus/";
+        auto dim = [](const std::string& f) { return (int)leggi(f).size(); };
+        verifica(dim(T + "sel/_auto.png") > 500 && finta_byte(541) == dim(T + "sel/_auto.png"), "focus on row 0: its icon with the mark");
+        verifica(finta_byte(547) == dim(P + "ripristina.png"), "row 6 without focus: no mark");
+        finta_premi(21);
+        verifica(finta_byte(542) == dim(T + "sel/a-mia-f60.png") && finta_byte(541) == dim(T + "_auto.png"), "focus on row 1: mark moved from row 0 to row 1");
+        finta_premi(25);
+        verifica(finta_byte(546) == dim(P + "segno.png") && finta_byte(542) == dim(T + "a-mia-f60.png"), "focus on the row of the other PNG: the mark alone");
+        finta_premi(26);
+        verifica(finta_byte(547) == dim(P + "ripristina-sel.png") && finta_byte(546) == 70, "focus on row 6: restore icon with the mark");
+        finta_premi(20);
+        for (int i = 0; i < 4; ++i) tick();
+    }
 
     puts("== 512x256 picture: preview, install");
     finta_premi(21);                             // focus on a-mia-f60.png
-    apri(110, 30);
+    apri(110, 31);
     verifica(aspetta([] { return contiene(testo(451), "pronte"); }, 600), "row 451: " + testo(451));
-    verifica(contiene(testo(451), "tenute come sono"), "kept as they are (512x256)");
+    verifica(testo(451) == "4 pronte, alcune adattate all'auto", "512x256 of the big tile: big ones kept, small ones made from it: " + testo(451));
     verifica(finta_byte(71) > 1000, "preview picture sent (" + std::to_string(finta_byte(71)) + " bytes)");
     int prima = g_spawn_count;
-    apri(110, 30);                               // reported again (back from 115): no new preparation
+    apri(110, 31);                               // reported again (back from 115): no new preparation
     for (int i = 0; i < 8; ++i) tick();
     verifica(g_spawn_count == prima, "same file opened again: no new preparation");
     apri(115, 32);
     verifica(finta_bool(81) == 0, "checkbox off when the page opens");
     finta_premi(40);
     verifica(finta_bool(81) == 1, "checkbox on after the press");
-    verifica(aspetta([] { return contiene(testo(453), "cambiate") || contiene(testo(453), "non riuscit"); }, 600), "row 453: " + testo(453));
+    verifica(aspetta([] { return testo(453) != "Installazione in corso..." && testo(453) != " "; }, 600) && testo(453) == "Fatto: si vede dopo il riavvio", "row 453: " + testo(453));
     std::string nuovo = leggi("/mnt/umass0/car-image/a-mia-f60.png");
     verifica(leggi(std::string(RO) + NOMI[0]) != fabbrica[0], "live big picture changed");
     bool repoUguale = true;
     for (size_t i = 0; i < 4; ++i) repoUguale = repoUguale && leggi(std::string(REPO) + NOMI[i]) == repo0[i];
     verifica(repoUguale, "repository copies byte-for-byte the same");
-    verifica(aspetta([] { return contiene(testo(441), "cambiate"); }, 400), "menu after the install: " + testo(441));
+    verifica(aspetta([] { return testo(441) == "F60: immagini cambiate"; }, 400), "menu after the install: " + testo(441));
 
+    apri(110, 31);
+    for (int i = 0; i < 8; ++i) tick();
+    verifica(testo(451) == "Installata: si vede dopo il riavvio", "page of the installed file, no new preparation: " + testo(451));
     puts("== 1200x600 picture: fitted");
     apri(100, 20);
     for (int i = 0; i < 20; ++i) tick();
     finta_premi(23);
-    apri(110, 30);
-    verifica(aspetta([] { return contiene(testo(451), "c-grande.png") && contiene(testo(451), "pronte"); }, 600), "row 451: " + testo(451));
-    verifica(contiene(testo(451), "adattate"), "fitted to the place of the factory car");
+    apri(110, 31);
+    verifica(aspetta([] { return testo(451) == "Preparo l'anteprima..."; }, 20) && aspetta([] { return testo(451) != "Preparo l'anteprima..."; }, 600), "row 451: " + testo(451));
+    verifica(testo(451) == "4 pronte, adattate all'auto", "fitted to the place of the factory car: " + testo(451));
 
     puts("== opaque PNG");
     apri(100, 20);
     for (int i = 0; i < 20; ++i) tick();
     finta_premi(22);
-    apri(110, 30);
-    verifica(aspetta([] { return contiene(testo(451), "b-opaca.png") && !contiene(testo(451), "preparo"); }, 600), "row 451: " + testo(451));
-    verifica(contiene(testo(451), "trasparente"), "refused: background not transparent");
+    apri(110, 31);
+    verifica(aspetta([] { return testo(451) == "Preparo l'anteprima..."; }, 20) && aspetta([] { return testo(451) != "Preparo l'anteprima..."; }, 600), "row 451: " + testo(451));
+    verifica(testo(451) == "Non usabile: sfondo non trasparente", "refused: background not transparent: " + testo(451));
     apri(115, 32);
     finta_premi(40);
     for (int i = 0; i < 4; ++i) tick();
-    verifica(finta_bool(81) == 0 && contiene(testo(453), "Niente da installare"), "install refused: " + testo(453));
+    verifica(finta_bool(81) == 0 && testo(453) == "Niente da installare", "install refused: " + testo(453));
 
     puts("== broken file");
     apri(100, 20);
     for (int i = 0; i < 20; ++i) tick();
     finta_premi(24);
-    apri(110, 30);
-    verifica(aspetta([] { return contiene(testo(451), "d-rotta.png") && !contiene(testo(451), "preparo"); }, 600), "row 451: " + testo(451));
-    verifica(!contiene(testo(451), "pronte"), "refused");
+    apri(110, 31);
+    verifica(aspetta([] { return testo(451) == "Preparo l'anteprima..."; }, 20) && aspetta([] { return testo(451) != "Preparo l'anteprima..."; }, 600), "row 451: " + testo(451));
+    verifica(testo(451) == "Non usabile: PNG rovinato", "refused: " + testo(451));
 
     puts("== factory pictures back");
     apri(120, 33);
-    verifica(aspetta([] { return contiene(testo(461), "cambiate su"); }, 400), "row 461: " + testo(461));
+    verifica(aspetta([] { return testo(461) == "4 immagini cambiate su 4"; }, 400), "row 461: " + testo(461));
     finta_premi(41);
     verifica(finta_bool(82) == 1, "checkbox on");
-    verifica(aspetta([] { return contiene(testo(462), "rimesse") || contiene(testo(462), "non riuscit"); }, 600), "row 462: " + testo(462));
+    verifica(aspetta([] { return testo(462) != "Ripristino in corso..." && testo(462) != " "; }, 600) && testo(462) == "Fatto: si vede dopo il riavvio", "row 462: " + testo(462));
     bool tutte = true;
     for (size_t i = 0; i < 4; ++i) tutte = tutte && leggi(std::string(RO) + NOMI[i]) == fabbrica[i];
     verifica(tutte, "the 4 live pictures are the factory ones again");
     apri(100, 20);
-    verifica(aspetta([] { return contiene(testo(441), "tutte di fabbrica"); }, 400), "menu: " + testo(441));
+    verifica(aspetta([] { return testo(441) == "F60: immagini di fabbrica"; }, 400), "menu: " + testo(441));
     apri(120, 33);
-    verifica(aspetta([] { return contiene(testo(461), "quelle di fabbrica"); }, 400), "row 461: " + testo(461));
+    verifica(aspetta([] { return testo(461) == "Tutte di fabbrica (4 immagini)"; }, 400), "row 461: " + testo(461));
     finta_premi(41);
-    verifica(finta_bool(82) == 0 && contiene(testo(462), "Niente da rimettere"), "nothing to put back: " + testo(462));
+    verifica(finta_bool(82) == 0 && testo(462) == "Niente da rimettere", "nothing to put back: " + testo(462));
 
     puts("== healthy after the minute");
     verifica(aspetta([] { return contiene(leggi("/var/opt/carimageplus/healthy.txt"), "done=1"); }, 400), "healthy run");
     verifica(contiene(leggi("/dev/shmem/CarImagePlus.avvii"), "0"), "start counted as good");
+    verifica(!contiene(leggi("/dev/shmem/CarImagePlus.log"), "given up"), "no job given up (request 1935: started/healthy given up at once)");
+    aspetta([] { return contiene(leggi("/dev/shmem/CarImagePlus.log"), "job healthy ended"); }, 40);
+    std::string logp = leggi("/dev/shmem/CarImagePlus.log");
+    verifica(contiene(logp, "job started ended") && contiene(logp, "job healthy ended"), "started and healthy read to their end");
 
     printf("%d OK, %d KO\n", g_ok, g_ko);
     return g_ko ? 1 : 0;

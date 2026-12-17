@@ -5,7 +5,7 @@ Segoe UI. Pictures: the real F60 factory ones and the user's ones (auto-hero 1 k
 Usage: python3 win/anteprime/anteprime.py   (writes 1-avvio.png, 2-preparazione.png, 3-pronte.png next to it)"""
 import os
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 QUI = os.path.dirname(os.path.abspath(__file__))
 F = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
@@ -15,7 +15,13 @@ TEXT, DIM, ACC, GOOD = (230, 232, 235), (154, 164, 178), (45, 127, 249), (63, 18
 U = "/mnt/user-data/uploads"
 FAC = [f"{U}/hero-f60/id6_f60_herographic.png", f"{U}/hero-f60/id6_f60_smallherographic.png",
        f"{U}/hero-f60/id6_f60phev_herographic.png", f"{U}/hero-f60/id6_f60phev_smallherographic.png"]
-OWN = [f"{U}/auto-hero/id6_f60_herographic.png", f"{U}/auto-hero/id6_f60_smallherographic.png"] * 2
+# the new pictures as carimage-tool prepares them from ONE PNG (the big ones kept, the small ones made from it):
+# --nuove DIR with t0-t3.png of a prepare, in the order of NOMI (default: the pictures of /tmp/mock/work)
+NUOVE = os.environ.get("CIP_NUOVE", "/tmp/mock/work")
+OWN = [f"{NUOVE}/{n}.png" for n in ("big", "small", "pbig", "psmall")]
+# the same with two PNG (the big one 1200x600 fitted, the small one 512x256 kept): CIP_DUE, same names
+DUE = os.environ.get("CIP_DUE", "/tmp/mock/w2")
+OWN2 = [f"{DUE}/{n}.png" for n in ("big", "small", "pbig", "psmall")]
 NOMI = ["MINI grande  512x256", "MINI piccola  512x256", "MINI grande PHEV  512x256", "MINI piccola PHEV  512x256"]
 W, H = 1280, 900
 
@@ -60,10 +66,25 @@ def tile(im, box, png, title, sub, subc):
     ImageDraw.Draw(m).rounded_rectangle((0, 0, g.width - 1, g.height - 1), 8, fill=255)
     im.paste(g, (x0, y0), m)
     d.rounded_rectangle((x0, y0, x1 - 1, y0 + ah - 1), 8, outline=BORDER)
+    # as UI/PicTile.cs: the car cut out of its picture, standing on a floor line at 86% with a soft shadow
     p = Image.open(png).convert("RGBA")
-    s = min((g.width - 12) / p.width, (ah - 12) / p.height)
-    p = p.resize((int(p.width * s), int(p.height * s)), Image.LANCZOS)
-    im.paste(p, (x0 + (g.width - p.width) // 2, y0 + (ah - p.height) // 2), p)
+    p = p.crop(p.split()[3].point(lambda v: 255 if v > 16 else 0).getbbox())
+    floor = int(ah * 0.86)
+    s = min((g.width - 24) / p.width, (floor - 10) / p.height)
+    p = p.resize((max(1, int(p.width * s)), max(1, int(p.height * s))), Image.LANCZOS)
+    px = x0 + (g.width - p.width) // 2
+    ombra = Image.new("RGBA", im.size, (0, 0, 0, 0))
+    ImageDraw.Draw(ombra).ellipse((px + p.width * 6 // 100, y0 + floor - 6, px + p.width * 94 // 100, y0 + floor + 6), fill=(0, 0, 0, 110))
+    ombra = ombra.filter(ImageFilter.GaussianBlur(4))
+    base = im.convert("RGBA")
+    base.alpha_composite(ombra)
+    riga = Image.new("RGBA", (g.width, 2), (0, 0, 0, 0))
+    for xx in range(g.width):
+        riga.putpixel((xx, 0), (190, 220, 235, int(90 * (1 - abs(xx - g.width / 2) / (g.width / 2)))))
+        riga.putpixel((xx, 1), (190, 220, 235, int(90 * (1 - abs(xx - g.width / 2) / (g.width / 2)))))
+    base.alpha_composite(riga, (x0, y0 + floor))
+    base.alpha_composite(p, (px, y0 + floor - p.height))
+    im.paste(base.convert("RGB"))
     d.text((x0 + 2, y0 + ah + 6), title, font=f(13, True), fill=TEXT)
     d.text((x0 + 2, y0 + ah + 26), sub, font=f(12), fill=subc)
 
@@ -80,7 +101,7 @@ def shot(stato, out):
     ic = Image.open(os.path.join(QUI, "..", "CarImagePlus", "Assets", "CarImagePlus.png")).resize((46, 46), Image.LANCZOS)
     im.paste(ic, (14, 9), ic)
     d.text((68, 9), "Car Image Plus", font=f(19, True), fill=TEXT)
-    d.text((70, 38), "0.1.0  by DeathWalkeR", font=f(12), fill=DIM)
+    d.text((70, 38), "0.0.1  by DeathWalkeR", font=f(12), fill=DIM)
     d.text((290, 24), "Immagine dell'auto nella testata NBT EVO (MINI / BMW) via cavo ENET, senza chiavetta", font=f(12), fill=DIM)
     button(d, W - 18 - larghezza(d, "English"), 15, "English")
     d.rectangle((0, 64, W, 67), fill=PANEL)
@@ -117,15 +138,33 @@ def shot(stato, out):
     y = mid + 20
     d.text((32, y), "Immagine nuova", font=f(13, True), fill=DIM)
     y += 26
+    due = stato == "due"
+    for i, t in enumerate(["Un PNG per tutte", "Due PNG"]):     # one radio row (its own group)
+        x0 = 32 if i == 0 else 32 + 18 + larghezza(d, "Un PNG per tutte") - 10
+        d.ellipse((x0 + 2, y + 3, x0 + 14, y + 15), outline=TEXT)
+        if (i == 1) == due:
+            d.ellipse((x0 + 5, y + 6, x0 + 11, y + 12), fill=TEXT)
+        d.text((x0 + 20, y), t, font=f(13), fill=TEXT)
+    y += 26
     if stato == "vuoto":
         d.text((32, y), "nessun PNG scelto", font=f(13), fill=TEXT)
         y += 22
+        d.text((32, y), "Piccola: fatta dallo stesso PNG", font=f(13), fill=DIM)
+        y += 22
+    elif due:
+        d.text((32, y), "Grande: mia-f60-grande.png", font=f(13), fill=TEXT)
+        y += 22
+        d.text((32, y), "Piccola: mia-f60-piccola.png", font=f(13), fill=TEXT)
+        y += 22
+        d.text((32, y), "grande 1200x600, piccola 512x256", font=f(12), fill=DIM)
     else:
         d.text((32, y), "mia-f60-nera.png", font=f(13), fill=TEXT)
         y += 22
+        d.text((32, y), "Piccola: fatta dallo stesso PNG", font=f(13), fill=DIM)
+        y += 22
         if stato == "pronte":
             d.text((32, y), "512x256, sfondo trasparente", font=f(12), fill=DIM)
-        y += 22
+    y += 22
     d.text((32, y), "Come metterla", font=f(12), fill=DIM)
     y += 22
     for i, t in enumerate(["Automatica (consigliata)", "Sempre adattata al posto dell'auto", "Esatta, tenuta com'e'"]):
@@ -134,8 +173,6 @@ def shot(stato, out):
             d.ellipse((37, y + 6, 43, y + 12), fill=TEXT)
         d.text((52, y), t, font=f(13), fill=TEXT)
         y += 24
-    d.multiline_text((32, y + 4), "Automatica: con le misure giuste e lo sfondo\ntrasparente resta com'e', se no viene adattata al\n"
-                     "posto dell'auto di fabbrica. Esatta: solo con le\nmisure giuste, anche senza sfondo trasparente.", font=f(11), fill=DIM, spacing=3)
     rx = 390
     card(d, (rx, top, W - 16, mid - 6))
     card(d, (rx, mid + 6, W - 16, bottom))
@@ -151,7 +188,12 @@ def shot(stato, out):
     d.text((rx + 16, mid + 20), "Nuove (preparate, non ancora installate)", font=f(13, True), fill=DIM)
     if stato == "pronte":
         for i in range(4):
-            tile(im, (rx + 16 + i * (gw + 14), mid + 46, rx + 16 + i * (gw + 14) + gw, mid + 46 + th), OWN[i], NOMI[i], "tenuta com'e'", GOOD)
+            tile(im, (rx + 16 + i * (gw + 14), mid + 46, rx + 16 + i * (gw + 14) + gw, mid + 46 + th), OWN[i], NOMI[i],
+                 "tenuta com'e'" if i % 2 == 0 else "adattata al posto dell'auto", GOOD)
+    elif due:
+        for i in range(4):
+            tile(im, (rx + 16 + i * (gw + 14), mid + 46, rx + 16 + i * (gw + 14) + gw, mid + 46 + th), OWN2[i], NOMI[i],
+                 "adattata al posto dell'auto" if i % 2 == 0 else "tenuta com'e' (PNG piccola)", GOOD)
     elif stato == "busy":
         centrato(d, (rx, mid, W - 16, bottom), "La testata sta preparando le immagini nuove...")
     else:
@@ -169,11 +211,14 @@ def shot(stato, out):
         x -= 10
     d.rectangle((30, H - 130, W - 30, H - 28), fill=BACK, outline=BORDER)
     righe = {
-        "vuoto": [("17:52:01  Car Image Plus 0.1.0 avviato. Log completo: C:\\Users\\...\\Car-Image-Plus\\logs\\car-image-plus-20261213-175201.log", TEXT)],
+        "vuoto": [("17:52:01  Car Image Plus 0.0.1 avviato. Log completo: C:\\Users\\...\\Car-Image-Plus\\logs\\car-image-plus-20261213-175201.log", TEXT)],
         "busy": [("17:53:10  ==== Preparazione delle immagini nuove (sulla testata) ====", TEXT),
                  ("17:53:10  -> /fs/sda1/opt/cip-stage/sorgente.png (122046 byte, sha256 ...)", TEXT),
                  ("17:53:11  $ on -f /net/hu-omap/ /fs/sda1/opt/cip-stage/carimage-tool prepare /fs/sda1/opt/cip-stage/sorgente.png "
                   "/var/opt/carimageplus/pc-work --mode auto --out ...", TEXT)],
+        "due": [("17:55:02  PNG scelto per la vettura piccola: C:\\Users\\...\\mia-f60-piccola.png (48113 byte, sha256 ...)", TEXT),
+                ("17:55:06  result=ok", GOOD), ("17:55:06  message=4 immagini pronte", TEXT),
+                ("17:55:07  ESITO: Preparazione delle immagini nuove (sulla testata) - completato", TEXT)],
         "pronte": [("17:53:14  result=ok", GOOD), ("17:53:14  message=4 immagini pronte", TEXT),
                    ("17:53:15  <- /var/opt/carimageplus/pc-work/t3.png (45210 byte, sha256 ...)", TEXT),
                    ("17:53:15  ESITO: Preparazione delle immagini nuove (sulla testata) - completato", TEXT)],
@@ -188,3 +233,4 @@ def shot(stato, out):
 shot("vuoto", "1-avvio.png")
 shot("busy", "2-preparazione.png")
 shot("pronte", "3-pronte.png")
+shot("due", "4-due-png.png")

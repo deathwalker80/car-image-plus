@@ -100,13 +100,22 @@ check("no sanitizer", "SANITIZER" not in rep, rep.get("SANITIZER", ""))
 work = os.path.join(root, "var/opt/carimageplus/work")
 rc, rep = tool(root, "prepare", OWN_BIG, work)
 check("prepare own big rc", rc == 0 and rep.get("prepared") == "4", rep)
-modes = [rep.get(f"t{i}.mode") for i in range(4)]
-check("prepare own big exact everywhere", modes == ["esatta"] * 4, modes)
+modes = {rep.get(f"t{i}.rel", "").rsplit("/", 1)[-1]: rep.get(f"t{i}.mode") for i in range(4)}
+check("one 512x256 PNG of the big tile: big ones kept, small ones made from it (request of 14/12)",
+      modes == {"id6_f60_herographic.png": "esatta", "id6_f60phev_herographic.png": "esatta",
+                "id6_f60_smallherographic.png": "adattata", "id6_f60phev_smallherographic.png": "adattata"}, modes)
+for i in range(4):
+    if "_smallhero" in rep.get(f"t{i}.rel", ""):
+        sm = Image.open(os.path.join(work, f"t{i}.png")).convert("RGBA").split()[3].point(lambda v: 255 if v > 128 else 0).getbbox()
+        fb = Image.open(FAC_SMALL).convert("RGBA").split()[3].point(lambda v: 255 if v > 128 else 0).getbbox()
+        check("small made from the big one stands where the factory small car stands", abs(sm[3] - fb[3]) <= 3 and abs((sm[0] + sm[2]) - (fb[0] + fb[2])) <= 8, (sm, fb))
+        break
 check("preview written", os.path.exists(os.path.join(work, "preview.png")), rep)
 pv = Image.open(os.path.join(work, "preview.png"))
 check("preview size", pv.size == (860, 223), pv.size)
 pv.save("/tmp/cip_preview_exact.png")
-same_px = Image.open(os.path.join(work, "t0.png")).convert("RGBA").tobytes() == Image.open(OWN_BIG).convert("RGBA").tobytes()
+big_i = [i for i in range(4) if rep.get(f"t{i}.rel", "").endswith("/id6_f60_herographic.png")][0]
+same_px = Image.open(os.path.join(work, f"t{big_i}.png")).convert("RGBA").tobytes() == Image.open(OWN_BIG).convert("RGBA").tobytes()
 check("exact keeps the pixels", same_px)
 
 # ---- apply: repository untouched, live new
@@ -240,6 +249,112 @@ rc, rep = tool(root4, "scan")
 check("no carplay.ini: clear error", rc == 12 and "carplay.ini" in rep.get("message", ""), rep)
 rc, rep = tool(root4, "scan", "--series", "F60")
 check("--series without carplay.ini", rc == 0 and rep.get("targets") == "4", rep)
+
+# ---- the F60 as the emulator has it (request 1935): also the iDrive 5 picture of the main menu (376x376), a decoy in
+#      widgetasset (never walked), the short texts for the iDrive rows, the preview not cut, refusals without the walk
+root5 = mini_root()
+ID5 = "mini/id5/assetDB/Vehicle/hero_myvehicle/hero_myvehicle_f60/resources/hauptmenu_preview_mein_mini_car_f60.png"
+sq = Image.new("RGBA", (376, 376), (0, 0, 0, 0))
+car = Image.open(FAC_BIG).convert("RGBA")
+car = car.crop(car.getbbox()).resize((356, 220))
+sq.alpha_composite(car, (10, 146))
+for base in ("opt/hmi/ID5/data/ro", "fs/sda0/repository/istep/opt/hmi/ID5/data/ro"):
+    os.makedirs(os.path.dirname(os.path.join(root5, base, ID5)), exist_ok=True)
+sq.save(os.path.join(root5, "fs/sda0/repository/istep/opt/hmi/ID5/data/ro", ID5))
+os.link(os.path.join(root5, "fs/sda0/repository/istep/opt/hmi/ID5/data/ro", ID5), os.path.join(root5, "opt/hmi/ID5/data/ro", ID5))
+decoy = os.path.join(root5, "opt/hmi/ID5/data/ro/mini/id6l/widgetasset/vehicles/F60/hero_f60.png")
+os.makedirs(os.path.dirname(decoy), exist_ok=True)
+shutil.copy(FAC_BIG, decoy)
+rc, rep = tool(root5, "scan")
+rels = [rep.get(f"t{i}.rel", "") for i in range(int(rep.get("targets", 0)))]
+check("id5 picture is a target, widgetasset is not walked", rc == 0 and len(rels) == 5 and ID5 in rels and not any("widgetasset" in r for r in rels), rels)
+check("no system_writable in the report", "system_writable" not in rep, rep)
+w5 = os.path.join(root5, "w5")
+rc, rep = tool(root5, "prepare", OWN_BIG, w5)
+check("prepare 512x256 with the id5 picture: short text", rc == 0 and rep.get("short") == "5 pronte, alcune adattate all'auto", rep)
+pv = Image.open(os.path.join(w5, "preview.png")).convert("RGBA")
+pv.save("/tmp/cip_preview_id5.png")
+check("preview: transparent card (corners)", pv.getpixel((0, 0))[3] == 0 and pv.getpixel((859, 0))[3] == 0, pv.getpixel((0, 0)))
+low = max(pv.getpixel((x, y))[3] for x in range(0, 860, 2) for y in range(206, 223))
+check("preview: the last 17 rows empty (no car, ring or shadow touches the row under the card)", low == 0, low)
+left = pv.crop((0, 0, 430, 223)).split()[3]
+check("preview: the id6 big picture first (left half not empty)", left.getextrema()[1] == 255, left.getextrema())
+rc, rep = tool(root5, "prepare", OWN_BIG, w5, "--mode", "fit")
+check("prepare fit: short text", rc == 0 and rep.get("short") == "5 pronte, adattate all'auto", rep)
+op5 = os.path.join(root5, "opaca.png")
+Image.new("RGB", (512, 256), (200, 40, 40)).save(op5)
+rc, rep = tool(root5, "prepare", op5, w5)
+check("opaque: short text", rc == 11 and rep.get("short") == "sfondo non trasparente", rep)
+broken = os.path.join(root5, "rotta.png")
+open(broken, "wb").write(b(OWN_BIG)[:3000])
+logp = os.path.join(root5, "var/opt/carimageplus/carimage.log")
+n0 = len(open(logp).read().splitlines())
+rc, rep = tool(root5, "prepare", broken, w5)
+newlog = open(logp).read().splitlines()[n0:]
+check("broken PNG: short text, refused before the search", rc == 11 and rep.get("short") == "PNG rovinato" and not any("series" in l for l in newlog), (rep, newlog))
+big = os.path.join(root5, "troppo.png")
+Image.new("RGBA", (4100, 1000), (0, 0, 0, 0)).save(big)
+n0 = len(open(logp).read().splitlines())
+rc, rep = tool(root5, "prepare", big, w5)
+newlog = open(logp).read().splitlines()[n0:]
+check("too big: short text, refused before the search", rc == 11 and rep.get("short") == "troppo grande (max 4096 px)" and not any("series" in l for l in newlog), (rep, newlog))
+rc, rep = tool(root5, "prepare", OWN_BIG, w5)
+rc, rep = tool(root5, "apply", w5)
+check("apply with 5 targets: short text", rc == 0 and rep.get("installed") == "5" and rep.get("short") == "fatto: si vede dopo il riavvio", rep)
+check("probation file written whole", open(os.path.join(root5, "var/opt/carimageplus/probation")).read() == "0 0\n")
+check("no probe file left", not os.path.exists(os.path.join(root5, "opt/hmi/ID5/data/ro/.cip-probe")))
+rc, rep = tool(root5, "restore")
+check("restore: short text", rc == 0 and rep.get("restored") == "5" and rep.get("short") == "fatto: si vede dopo il riavvio", rep)
+rc, rep = tool(root5, "restore")
+check("restore again: short text", rc == 0 and rep.get("short") == "niente da rimettere", rep)
+os.unlink(os.path.join(root5, "var/opt/conn/carplay/carplay.ini"))
+rc, rep = tool(root5, "scan")
+check("no carplay.ini: short text", rc == 12 and rep.get("short") == "auto non riconosciuta", rep)
+shutil.rmtree(root5)
+# ---- thumbnails for the menu of the plugin
+root6 = mini_root()
+pngdir = os.path.join(root6, "stick/car-image")
+os.makedirs(pngdir)
+shutil.copy(OWN_BIG, os.path.join(pngdir, "a.png"))
+open(os.path.join(pngdir, "rotta.png"), "wb").write(b(OWN_BIG)[:2000])
+open(os.path.join(pngdir, "nota.txt"), "w").write("x")
+th = os.path.join(root6, "thumbs")
+rc, rep = tool(root6, "scan", "--thumbs", th, "--pngdir", pngdir)
+check("thumbs: car now and the good PNG", rc == 0 and os.path.exists(os.path.join(th, "_auto.png")) and os.path.exists(os.path.join(th, "a.png")) and not os.path.exists(os.path.join(th, "rotta.png")), (rc, rep, os.listdir(th) if os.path.isdir(th) else None))
+ta = Image.open(os.path.join(th, "a.png"))
+check("thumb 63x54 with transparent corners", ta.size == (63, 54) and ta.convert("RGBA").getpixel((0, 0))[3] == 0, ta.size)
+ts = os.path.join(th, "sel", "a.png")
+check("thumb with the focus mark in sel/", os.path.exists(ts) and os.path.exists(os.path.join(th, "sel", "_auto.png")), os.listdir(th))
+if os.path.exists(ts):
+    t0, t1 = ta.convert("RGBA"), Image.open(ts).convert("RGBA")
+    mark = t1.getpixel((3, 27))
+    check("mark: dark blue-green bar at the left, nothing there without focus", t0.getpixel((3, 27))[3] == 0 and mark[3] > 240 and mark[:3] == (0, 104, 132), (t0.getpixel((3, 27)), mark))
+    check("mark: the car part the same in both", t0.crop((9, 0, 63, 54)).tobytes() == t1.crop((9, 0, 63, 54)).tobytes())
+Image.open(os.path.join(th, "_auto.png")).save("/tmp/cip_thumb_auto.png")
+m1 = os.path.getmtime(os.path.join(th, "a.png"))
+import time; time.sleep(1.1)
+rc, rep = tool(root6, "scan", "--thumbs", th, "--pngdir", pngdir)
+check("thumb of an unchanged PNG not made again", os.path.getmtime(os.path.join(th, "a.png")) == m1)
+shutil.rmtree(root6)
+
+# ---- two PNG (Windows program): the small pictures of the tile from the second one, all the others from the first
+root7 = mini_root()
+src = os.path.join(root7, "grande.png")
+Image.open(OWN_BIG).convert("RGBA").resize((1200, 600), Image.LANCZOS).save(src)
+w7 = os.path.join(root7, "w7")
+rc, rep = tool(root7, "prepare", src, w7, "--small", OWN_SMALL)
+rels = {k: v for k, v in rep.items() if k.endswith(".rel")}
+smalls = [k.split(".")[0] for k, v in rels.items() if "small" in v]
+others = [k.split(".")[0] for k, v in rels.items() if "small" not in v]
+check("two PNG: both read", rc == 0 and rep.get("src.size") == "1200x600" and rep.get("src2.size") == "512x256", rep)
+check("two PNG: the small pictures from the second (kept as it is)", smalls and all(rep.get(t + ".source") == "piccola" and rep.get(t + ".mode") == "esatta" for t in smalls), rep)
+check("two PNG: the others from the first (fitted)", others and all(rep.get(t + ".source") is None and rep.get(t + ".mode") == "adattata" for t in others), rep)
+check("two PNG: small picture = the second PNG pixel for pixel", all(Image.open(os.path.join(w7, t + ".png")).convert("RGBA").tobytes() == Image.open(OWN_SMALL).convert("RGBA").tobytes() for t in smalls))
+bad = os.path.join(root7, "rotta.png")
+open(bad, "wb").write(b(OWN_BIG)[:3000])
+rc, rep = tool(root7, "prepare", src, os.path.join(root7, "w8"), "--small", bad)
+check("two PNG: a broken second PNG refused at once, said which one", rc == 11 and rep.get("short", "").startswith("piccola: ") and "series" not in rep, rep)
+shutil.rmtree(root7)
 
 print(f"{N[0] - len(FAIL)}/{N[0]} passed")
 sys.exit(1 if FAIL else 0)

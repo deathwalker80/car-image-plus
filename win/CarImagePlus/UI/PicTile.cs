@@ -9,8 +9,9 @@ using CarImagePlus.Core;
 namespace CarImagePlus.UI
 {
     /// <summary>
-    /// One picture of the car: drawn over a dark gradient like the background of the iDrive tiles, so the transparent
-    /// parts show as they will on the head unit; its name and its state under it.
+    /// One picture of the car: the car cut out of its picture (pixels with alpha over 16) and standing on a floor line
+    /// with its shadow, over a dark gradient like the iDrive pages, so every tile shows its car the same way whatever
+    /// its place in the picture (the small tile of the F60 has its car high in the picture); name and state under it.
     /// </summary>
     public sealed class PicTile : Control
     {
@@ -37,7 +38,9 @@ namespace CarImagePlus.UI
                 {
                     using var ms = new MemoryStream(png);
                     using var src = Image.FromStream(ms);
-                    _image = new Bitmap(src);
+                    using var full = new Bitmap(src);
+                    Rectangle car = CarBox(full);
+                    _image = car.Width > 0 ? full.Clone(car, full.PixelFormat) : new Bitmap(full);
                 }
                 catch (Exception)
                 {
@@ -48,6 +51,37 @@ namespace CarImagePlus.UI
             _sub = sub;
             _subColor = subColor;
             Invalidate();
+        }
+
+        /// <summary>Box of the pixels with alpha over 16 (the car); empty if none.</summary>
+        private static Rectangle CarBox(Bitmap b)
+        {
+            int x0 = b.Width, y0 = b.Height, x1 = -1, y1 = -1;
+            var data = b.LockBits(new Rectangle(0, 0, b.Width, b.Height), System.Drawing.Imaging.ImageLockMode.ReadOnly,
+                System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+            try
+            {
+                var row = new byte[data.Stride];
+                for (int y = 0; y < b.Height; y++)
+                {
+                    System.Runtime.InteropServices.Marshal.Copy(data.Scan0 + y * data.Stride, row, 0, data.Stride);
+                    for (int x = 0; x < b.Width; x++)
+                    {
+                        if (row[x * 4 + 3] > 16)
+                        {
+                            if (x < x0) x0 = x;
+                            if (x > x1) x1 = x;
+                            if (y < y0) y0 = y;
+                            if (y > y1) y1 = y;
+                        }
+                    }
+                }
+            }
+            finally
+            {
+                b.UnlockBits(data);
+            }
+            return x1 < 0 ? Rectangle.Empty : Rectangle.FromLTRB(x0, y0, x1 + 1, y1 + 1);
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -67,10 +101,31 @@ namespace CarImagePlus.UI
             }
             if (_image != null)
             {
-                float s = Math.Min((area.Width - 12) / (float)_image.Width, (area.Height - 12) / (float)_image.Height);
+                // the car standing on a floor line at 86% of the height, with a soft shadow
+                int floor = area.Y + area.Height * 86 / 100;
+                float s = Math.Min((area.Width - 24) / (float)_image.Width, (floor - area.Y - 10) / (float)_image.Height);
                 int w = Math.Max(1, (int)(_image.Width * s));
                 int h = Math.Max(1, (int)(_image.Height * s));
-                g.DrawImage(_image, new Rectangle(area.X + (area.Width - w) / 2, area.Y + (area.Height - h) / 2, w, h));
+                int x = area.X + (area.Width - w) / 2;
+                using (var shadow = new GraphicsPath())
+                {
+                    var r = new Rectangle(x + w * 6 / 100, floor - 6, w * 88 / 100, 12);
+                    shadow.AddEllipse(r);
+                    using var pb = new PathGradientBrush(shadow) { CenterColor = Color.FromArgb(150, 0, 0, 0), SurroundColors = new[] { Color.FromArgb(0, 0, 0, 0) } };
+                    g.FillPath(pb, shadow);
+                }
+                using (var line = new LinearGradientBrush(new Rectangle(area.X, floor, area.Width, 2), Color.FromArgb(0, 190, 220, 235),
+                    Color.FromArgb(0, 190, 220, 235), LinearGradientMode.Horizontal))
+                {
+                    var blend = new ColorBlend
+                    {
+                        Positions = new[] { 0f, 0.5f, 1f },
+                        Colors = new[] { Color.FromArgb(0, 190, 220, 235), Color.FromArgb(90, 190, 220, 235), Color.FromArgb(0, 190, 220, 235) },
+                    };
+                    line.InterpolationColors = blend;
+                    g.FillRectangle(line, area.X, floor, area.Width, 2);
+                }
+                g.DrawImage(_image, new Rectangle(x, floor - h, w, h));
             }
             else
             {

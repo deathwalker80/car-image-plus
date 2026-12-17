@@ -5,13 +5,18 @@ Builds the USB-stick package of Car Image Plus for the nbt-evo-apps stick (pkg.s
                                               plugin/out, sh plugin/build.sh), carimage-tool (from tool/out, sh
                                               tool/build.sh)
   .../CarImagePlus/marche/mini|bmw/           CarImagePlus.xml, CarImagePlus_ALL_Texts.zip, CarImagePlus_ALL_Images.zip
-                                              (the icon: the car silhouette of the brand drawn by the user for Velox,
-                                              apps/Velox/icone/mini.png | bmw.png, made white)
-  plugin/anteprime/                           previews of the pages (not installed)
+                                              (the icon: MINI plugin/icone/app.png of the user, in its colours; BMW
+                                              plugin/icone/bmw.png, the car silhouette the user drew for Velox, made
+                                              white)
+  .../CarImagePlus/ripristina(-sel).png,      icon of the restore row (plugin/icone/ripristina.png of the user) with and
+  segno.png                                   without the mark of the focus; the mark alone
+  plugin/anteprime/                           the icons as built (the previews of the pages: plugin/anteprime_hmi.py)
 The pages are native rows (text drawn by the HMI, as App da USB in the F60) and checkboxes (as the settings of Velox in
 the F60); the preview page has one picture model (raImageModel, as the background of Velox and MINI Sport). Ids as
 plugin/car_image_plus.cpp (kStato*, kMod*, kSel*, kAz*). Every id of the XML is used once.
-Usage: python3 plugin/make.py --icone <folder with mini.png and bmw.png>    (Pillow)
+Usage: python3 plugin/make.py    (Pillow)
+The menu (100), the install page (115) and the restore page (120) are lists of the iDrive; the preview page (110) has the
+preview card (raImageModel), a positioned label (its state) and one positioned row (install).
 """
 import argparse
 import io
@@ -19,9 +24,8 @@ import os
 import shutil
 import sys
 import zipfile
-import zlib
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw
 
 QUI = os.path.dirname(os.path.abspath(__file__))
 RADICE = os.path.dirname(QUI)
@@ -31,19 +35,24 @@ PKG = os.path.join(QUI, "package.txt")
 VERSIONE = dict(r.rstrip("\n").split("=", 1) for r in open(PKG, encoding="utf-8") if "=" in r)["version"]
 OUT = os.path.join(QUI, "pacchetto", NOME)
 ANTEPRIME = os.path.join(QUI, "anteprime")
+ICONE = os.path.join(QUI, "icone")              # pictures of the user: app.png (entry of the app), ripristina.png
 FOCUS, CONNETTORE, ID_ICONA = 32741, 241, 71000
 ZIP_MAX_BYTE = 950000
 
 # screen 1280x480, safe area x 10-1140, y 6-420; native rows as App da USB
-RX, RW, RH, RY0, RPASSO = 150, 860, 44, 74, 48
+RX, RW, RH = 150, 860, 44                       # positioned rows of page 110 (under the preview card)
 NO_OP = 59
-ANTE_X, ANTE_Y, ANTE_W, ANTE_H = 150, 74, 860, 223    # preview picture (carimage-tool preview.png: 860x223), above the rows
+# preview picture (carimage-tool preview.png: 860x223, transparent, its last 25 rows empty), above the rows. On the
+# screen of the emulator (request 1935, screenshot 10) y 74 put its top at 122 and a row at y 306 at 320: the card
+# goes up 8 (the rows stay where they were seen), so the cars end about 30 px above the text under them
+ANTE_X, ANTE_Y, ANTE_W, ANTE_H = 150, 66, 860, 223
+Y_STATO, Y_INSTALLA = 306, 354                   # the state of the preview (label, no focus), the install row
 
 # hmiAction id -> state
 HMI_AZIONI = {5: 100, 6: 110, 7: 120, 8: 115}
 # menu: 7 rows, models 441-447, selectAction 20-26; press: row 0 nothing, rows 1-5 preview, row 6 restore
 MENU = dict(id=100, titolo=TITOLO, mod=441, sel=20, premi=[NO_OP, 6, 6, 6, 6, 6, 7],
-            testi=[" ", " ", " ", " ", " ", " ", "Rimetti le immagini di fabbrica"])
+            testi=[" ", " ", " ", " ", " ", " ", "Rimetti quelle di fabbrica"])
 CHECKBOX = [  # (component, raAction, raBoolModel, textIdModel, textId, text)
     (220, 40, 81, 11, 2, "Installa questa immagine"),
     (231, 41, 82, 12, 3, "Rimetti le immagini di fabbrica"),
@@ -80,7 +89,7 @@ def xml():
     p("    <actions>")
     for k, v in HMI_AZIONI.items():
         p(f'      <hmiAction id="{k}" target="{v}"/>')
-    for s in [20, 21, 22, 23, 24, 25, 26, 30, 31, 32, 33, 34, 40, 41, NO_OP]:
+    for s in [20, 21, 22, 23, 24, 25, 26, 31, 32, 33, 34, 40, 41, NO_OP]:
         p(f'      <raAction id="{s}"/>')
     p("    </actions>")
     p("    <models>")
@@ -100,14 +109,12 @@ def xml():
     p("    </models>")
     p("    <events/>")
     p("    <hmiStates>")
-    # 100 menu
+    # 100 menu: a list of the iDrive (no positions, as MINI Connected and the pages 115/120): the rows, their focus bar
+    # and their icons are drawn by the HMI; the icon of a row is its raImageModel (model + 100), sent by the plugin
     p(f'      <hmiState id="100" text="{TITOLO}" textModel="3">')
-    p("        <properties>")
-    p('          <property id="24" value="3"/>')
-    p("        </properties>")
     p("        <components>")
     for r in range(7):
-        bottone(p, 200 + r, MENU["premi"][r], MENU["sel"] + r, MENU["mod"] + r, MENU["testi"][r], RY0 + r * RPASSO)
+        bottone(p, 200 + r, MENU["premi"][r], MENU["sel"] + r, MENU["mod"] + r, MENU["testi"][r])
     p("        </components>")
     p("      </hmiState>")
     # 110 preview
@@ -122,8 +129,14 @@ def xml():
         p(f'              <property id="{k}" value="{v}"/>')
     p("            </properties>")
     p("          </image>")
-    bottone(p, 210, NO_OP, 30, 451, " ", 306)
-    bottone(p, 211, 8, 31, 452, "Installa questa immagine", 354)
+    # the state is a label (as MHDLive of CalgonDD): no focus on it, the focus bar is only on "Installa"
+    p('          <label id="210" model="451">')
+    p("            <properties>")
+    for k, v in [(9, RW), (10, RH), (20, RX), (21, Y_STATO)]:
+        p(f'              <property id="{k}" value="{v}"/>')
+    p("            </properties>")
+    p("          </label>")
+    bottone(p, 211, 8, 31, 452, "Installa questa immagine", Y_INSTALLA)
     p("        </components>")
     p("      </hmiState>")
     # 115 install (a list as the settings of Velox)
@@ -184,8 +197,9 @@ def testi():
 
 
 def icona(path):
-    """63 x 54 like the other icons of the list: the silhouette of the user (black on transparent) made white, fitted
-    in 63 x 54 keeping its proportions"""
+    """63 x 54 like the other icons of the list: the silhouette of the user (black on transparent) made white with a dark
+    edge (white alone is not seen on the white focus bar of the list: emulator, request 1935, screenshot 08), fitted in
+    63 x 54 keeping its proportions"""
     im = Image.open(path).convert("RGBA")
     a = im.split()[3]
     im = Image.merge("RGBA", (a.point(lambda v: 255), a.point(lambda v: 255), a.point(lambda v: 255), a))
@@ -193,9 +207,47 @@ def icona(path):
     s = min(63 / im.width, 54 / im.height)
     w, h = max(1, round(im.width * s)), max(1, round(im.height * s))
     im = im.resize((w, h), Image.LANCZOS)
+    from PIL import ImageFilter
     tl = Image.new("RGBA", (63, 54), (0, 0, 0, 0))
     tl.alpha_composite(im, ((63 - w) // 2, (54 - h) // 2))
-    return tl
+    bordo = tl.split()[3].filter(ImageFilter.MaxFilter(5))
+    scuro = Image.merge("RGBA", (bordo.point(lambda v: 24), bordo.point(lambda v: 36), bordo.point(lambda v: 48), bordo))
+    scuro.alpha_composite(tl)
+    return scuro
+
+
+def segno(im=None):
+    """the mark of the row with the focus, as carimage-tool draws it on the thumbnails (cit_mark): a dark blue-green bar
+    with round ends at x 1-6, y 11-43 of the 63 x 54 icon, seen on the white focus bar of the list. With no icon: the
+    mark alone (rows without a thumbnail)"""
+    S = 8
+    m = Image.new("RGBA", (63 * S, 54 * S), (0, 0, 0, 0))
+    ImageDraw.Draw(m).rounded_rectangle((1 * S, 11 * S, 6 * S - 1, 43 * S - 1), radius=int(2.5 * S), fill=(0, 104, 132, 255))
+    m = m.resize((63, 54), Image.LANCZOS)
+    out = im.copy() if im is not None else Image.new("RGBA", (63, 54), (0, 0, 0, 0))
+    out.alpha_composite(m)
+    return out
+
+
+def adatta(path, w, h, x0=0, larghezza=None):
+    """a picture of the user in its colours (plugin/icone/), cut to what it draws (alpha over 40: the faint shadow at the
+    borders of the file is left out) and fitted in a larghezza x h box at x0 of a w x h icon, centred, keeping its
+    proportions"""
+    im = Image.open(path).convert("RGBA")
+    im = im.crop(im.split()[3].point(lambda v: 255 if v > 40 else 0).getbbox())
+    bw = larghezza or w
+    s = min(bw / im.width, h / im.height)
+    iw, ih = max(1, round(im.width * s)), max(1, round(im.height * s))
+    im = im.resize((iw, ih), Image.LANCZOS)
+    out = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    out.alpha_composite(im, (x0 + (bw - iw) // 2, (h - ih) // 2))
+    return out
+
+
+def icona_ripristina():
+    """63 x 54: the restore icon of the user (plugin/icone/ripristina.png) in x 10-62 as the thumbnails of the cars (the
+    first columns are for the mark of the row with the focus)"""
+    return adatta(os.path.join(ICONE, "ripristina.png"), 63, 54, 10, 52)
 
 
 def png(im):
@@ -220,70 +272,8 @@ def cksum(b):
     return (~crc) & 0xFFFFFFFF
 
 
-# ---- previews of the pages (approximate look of the ID6 list: not the fonts of the HMI) ----------------------------
-def font(sz):
-    for f in ["/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf"]:
-        if os.path.isfile(f):
-            return ImageFont.truetype(f, sz)
-    return ImageFont.load_default()
-
-
-def pagina(titolo, righe, icona_im=None, immagine=None, focus=0, marca="mini"):
-    """1280x480; righe: list of (kind, text) with kind 'riga' | 'check' | 'check_on'; rows at the positions of the XML
-    when a picture is on the page"""
-    sfondo = (8, 10, 14) if marca == "mini" else (10, 14, 22)
-    accento = (230, 230, 230) if marca == "mini" else (32, 120, 220)
-    im = Image.new("RGB", (1280, 480), sfondo)
-    d = ImageDraw.Draw(im)
-    d.text((40, 18), titolo, font=font(30), fill=(235, 235, 235))
-    if icona_im is not None:
-        im.paste(icona_im, (1280 - icona_im.width - 24, 10), icona_im)
-    y0 = 74
-    if immagine is not None:
-        im.paste(immagine.convert("RGB"), (ANTE_X, ANTE_Y))
-        y0 = 306
-    for i, (tipo, testo) in enumerate(righe):
-        y = y0 + i * RPASSO
-        if i == focus:
-            d.rounded_rectangle((RX - 10, y - 2, RX + RW + 10, y + RH), 6, outline=accento, width=3)
-        x = RX + 10
-        if tipo.startswith("check"):
-            d.rectangle((x, y + 9, x + 26, y + 35), outline=(220, 220, 220), width=2)
-            if tipo == "check_on":
-                d.line((x + 5, y + 22, x + 11, y + 29, x + 22, y + 13), fill=accento, width=4)
-            x += 42
-        d.text((x, y + 8), testo, font=font(26), fill=(225, 225, 225))
-    return im
-
-
-def anteprime(icone, anteprima_png):
-    os.makedirs(ANTEPRIME, exist_ok=True)
-    for marca in ("mini", "bmw"):
-        ic = icone[marca]
-        big = ic.resize((126, 108), Image.LANCZOS)
-        menu = [("riga", "Auto F60: 4 immagini, tutte di fabbrica"), ("riga", "f60-nera.png"), ("riga", "f60-rossa.png"),
-                ("riga", " "), ("riga", " "), ("riga", " "), ("riga", "Rimetti le immagini di fabbrica")]
-        pagina(TITOLO, menu, big, focus=1, marca=marca).save(os.path.join(ANTEPRIME, f"{marca}-100-menu.png"))
-        ante = Image.open(anteprima_png) if anteprima_png else Image.new("RGB", (ANTE_W, ANTE_H), (30, 30, 30))
-        righe = [("riga", "f60-nera.png (1200x600): 4 pronte, adattate al posto dell'auto"),
-                 ("riga", "Installa questa immagine")]
-        pagina(TITOLO, righe, big, immagine=ante, focus=1, marca=marca).save(os.path.join(ANTEPRIME, f"{marca}-110-anteprima.png"))
-        righe = [("check_on", "Installa questa immagine"), ("riga", "Installate 4 immagini: si vedono dal prossimo riavvio")]
-        pagina(TITOLO, righe, big, focus=0, marca=marca).save(os.path.join(ANTEPRIME, f"{marca}-115-installa.png"))
-        righe = [("riga", "4 immagini cambiate su 4: premi per rimettere quelle di fabbrica"),
-                 ("check", "Rimetti le immagini di fabbrica"), ("riga", " ")]
-        pagina(TITOLO, righe, big, focus=1, marca=marca).save(os.path.join(ANTEPRIME, f"{marca}-120-ripristino.png"))
-        lista = Image.new("RGB", (640, 120), (8, 10, 14) if marca == "mini" else (10, 14, 22))
-        lista.paste(ic, (24, 33), ic)
-        ImageDraw.Draw(lista).text((110, 44), TITOLO, font=font(28), fill=(235, 235, 235))
-        lista.save(os.path.join(ANTEPRIME, f"{marca}-voce-elenco.png"))
-
-
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--icone", required=True, help="folder with mini.png and bmw.png (apps/Velox/icone of nbt-velox)")
-    ap.add_argument("--anteprima", help="a preview.png made by carimage-tool prepare, for the preview of page 110")
-    args = ap.parse_args()
+    argparse.ArgumentParser(description="USB-stick package of Car Image Plus (no options)").parse_args()
     so = os.path.join(QUI, "out", f"lib{NOME}.so")
     tool = os.path.join(RADICE, "tool", "out", "carimage-tool")
     for f, come in ((so, "sh plugin/build.sh"), (tool, "sh tool/build.sh")):
@@ -292,11 +282,13 @@ def main():
     shutil.rmtree(OUT, ignore_errors=True)
     os.makedirs(OUT)
     comuni = {f"{NOME}.manifest": manifest().encode("utf-8"), f"lib{NOME}.so": open(so, "rb").read(),
-              "carimage-tool": open(tool, "rb").read()}
+              "carimage-tool": open(tool, "rb").read(), "ripristina.png": png(icona_ripristina()),
+              "ripristina-sel.png": png(segno(icona_ripristina())), "segno.png": png(segno())}
     icone = {}
     marche = {}
     for marca in ("mini", "bmw"):
-        icone[marca] = icona(os.path.join(args.icone, f"{marca}.png"))
+        # MINI: the icon of the user (plugin/icone/app.png) in its colours; BMW: the white silhouette (no BMW icon yet)
+        icone[marca] = adatta(os.path.join(ICONE, "app.png"), 63, 54) if marca == "mini" else icona(os.path.join(ICONE, "bmw.png"))
         zi = io.BytesIO()
         with zipfile.ZipFile(zi, "w", zipfile.ZIP_STORED) as z:
             z.writestr(f"{ID_ICONA}.png", png(icone[marca]))
@@ -316,8 +308,13 @@ def main():
             righe_sum.append(f"{cksum(b)} {len(b)} marche/{marca}/{n}")
     shutil.copyfile(PKG, os.path.join(OUT, "package.txt"))
     open(os.path.join(OUT, "files.sum"), "w", newline="\n").write("\n".join(righe_sum) + "\n")
-    anteprime(icone, args.anteprima)
-    print(f"ok: {NOME} {VERSIONE} in {OUT}; previews in {ANTEPRIME}")
+    for marca, ic in icone.items():
+        os.makedirs(ANTEPRIME, exist_ok=True)
+        ic.save(os.path.join(ANTEPRIME, f"icona-{marca}.png"))
+    icona_ripristina().save(os.path.join(ANTEPRIME, "icona-ripristina.png"))
+    segno(icona_ripristina()).save(os.path.join(ANTEPRIME, "icona-ripristina-sel.png"))
+    segno().save(os.path.join(ANTEPRIME, "segno.png"))
+    print(f"ok: {NOME} {VERSIONE} in {OUT}; icons in {ANTEPRIME} (previews of the pages: plugin/anteprime_hmi.py)")
 
 
 if __name__ == "__main__":
