@@ -14,7 +14,7 @@ namespace CarImagePlus
             using var single = new Mutex(true, "Car-Image-Plus-DeathWalkeR", out bool first);
             if (!first)
             {
-                MessageBox.Show("Car Image Plus " + L.T("e' gia' aperto.", "is already open."), "Car Image Plus", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show("Car Image Plus " + L.T("è già aperto.", "is already open."), "Car Image Plus", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
             Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);

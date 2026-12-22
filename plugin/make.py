@@ -15,7 +15,8 @@ The pages are native rows (text drawn by the HMI, as App da USB in the F60) and 
 the F60); the preview page has one picture model (raImageModel, as the background of Velox and MINI Sport). Ids as
 plugin/car_image_plus.cpp (kStato*, kMod*, kSel*, kAz*). Every id of the XML is used once.
 Usage: python3 plugin/make.py    (Pillow)
-The menu (100), the install page (115) and the restore page (120) are lists of the iDrive; the preview page (110) has the
+The menu (100), the install page (115) and the restore page (120) are lists of the iDrive (115 and 120 end with the row
+"Restart iDrive", raAction 42), as the pictures in the head unit (130); the preview page (110) has the
 preview card (raImageModel), a positioned label (its state) and one positioned row (install).
 """
 import argparse
@@ -42,20 +43,27 @@ ZIP_MAX_BYTE = 950000
 # screen 1280x480, safe area x 10-1140, y 6-420; native rows as App da USB
 RX, RW, RH = 150, 860, 44                       # positioned rows of page 110 (under the preview card)
 NO_OP = 59
+RIAVVIA = 42                                    # raAction of the rows "Restart iDrive" (pages 115 and 120)
+ALTRE = 43                                      # raAction of the last row of the gallery (page 130): the next pictures
 # preview picture (carimage-tool preview.png: 860x223, transparent, its last 25 rows empty), above the rows. On the
 # screen of the emulator (request 1935, screenshot 10) y 74 put its top at 122 and a row at y 306 at 320: the card
 # goes up 8 (the rows stay where they were seen), so the cars end about 30 px above the text under them
 ANTE_X, ANTE_Y, ANTE_W, ANTE_H = 150, 66, 860, 223
-Y_STATO, Y_INSTALLA = 306, 354                   # the state of the preview (label, no focus), the install row
+# the state of the preview (label, no focus) and the install row. Emulator, request 2026-12-17_0930 (screenshot e3-3): a
+# label at y 306 draws its text at 337-370 and the bar of a row at y 354 covers 363-410, so the label was cut by the bar;
+# the cars end at about 283. Label 20 up (text about 317-350), row 6 down (bar about 369-416): 19 px between them
+Y_STATO, Y_INSTALLA = 286, 360
 
 # hmiAction id -> state
-HMI_AZIONI = {5: 100, 6: 110, 7: 120, 8: 115}
-# menu: 7 rows, models 441-447, selectAction 20-26; press: row 0 nothing, rows 1-5 preview, row 6 restore
-MENU = dict(id=100, titolo=TITOLO, mod=441, sel=20, premi=[NO_OP, 6, 6, 6, 6, 6, 7],
-            testi=[" ", " ", " ", " ", " ", " ", "Rimetti quelle di fabbrica"])
+HMI_AZIONI = {5: 100, 6: 110, 7: 120, 8: 115, 9: 130}
+# menu: 8 rows, models 441-448, selectAction 20-27; press: row 0 nothing, rows 1-5 preview, row 6 gallery, row 7 restore
+MENU = dict(id=100, titolo=TITOLO, mod=441, sel=20, premi=[NO_OP, 6, 6, 6, 6, 6, 9, 7],
+            testi=[" ", " ", " ", " ", " ", " ", "Pictures in the head unit", "Put the factory ones back"])
+# gallery: 8 rows, models 471-478, selectAction 50-57; press: rows 0-6 preview, row 7 the next pictures
+GALLERIA = dict(mod=471, sel=50, premi=[6] * 7 + [ALTRE])
 CHECKBOX = [  # (component, raAction, raBoolModel, textIdModel, textId, text)
-    (220, 40, 81, 11, 2, "Installa questa immagine"),
-    (231, 41, 82, 12, 3, "Rimetti le immagini di fabbrica"),
+    (220, 40, 81, 11, 2, "Install this picture"),
+    (231, 41, 82, 12, 3, "Put the factory pictures back"),
 ]
 
 
@@ -89,7 +97,7 @@ def xml():
     p("    <actions>")
     for k, v in HMI_AZIONI.items():
         p(f'      <hmiAction id="{k}" target="{v}"/>')
-    for s in [20, 21, 22, 23, 24, 25, 26, 31, 32, 33, 34, 40, 41, NO_OP]:
+    for s in list(range(20, 28)) + list(range(31, 37)) + list(range(50, 58)) + [40, 41, RIAVVIA, ALTRE, NO_OP]:
         p(f'      <raAction id="{s}"/>')
     p("    </actions>")
     p("    <models>")
@@ -103,7 +111,7 @@ def xml():
         p("        <synonyms/>")
         p("      </textIdModel>")
     p('      <raImageModel id="71"/>')
-    for m in list(range(441, 448)) + [451, 452, 453, 461, 462]:
+    for m in list(range(441, 449)) + [451, 452, 453, 454, 461, 462, 463] + list(range(471, 479)):
         p(f'      <raDataModel id="{m}"/>')
         p(f'      <raImageModel id="{m + 100}"/>')
     p("    </models>")
@@ -113,7 +121,7 @@ def xml():
     # and their icons are drawn by the HMI; the icon of a row is its raImageModel (model + 100), sent by the plugin
     p(f'      <hmiState id="100" text="{TITOLO}" textModel="3">')
     p("        <components>")
-    for r in range(7):
+    for r in range(8):
         bottone(p, 200 + r, MENU["premi"][r], MENU["sel"] + r, MENU["mod"] + r, MENU["testi"][r])
     p("        </components>")
     p("      </hmiState>")
@@ -136,7 +144,7 @@ def xml():
         p(f'              <property id="{k}" value="{v}"/>')
     p("            </properties>")
     p("          </label>")
-    bottone(p, 211, 8, 31, 452, "Installa questa immagine", Y_INSTALLA)
+    bottone(p, 211, 8, 31, 452, "Install this picture", Y_INSTALLA)
     p("        </components>")
     p("      </hmiState>")
     # 115 install (a list as the settings of Velox)
@@ -144,14 +152,24 @@ def xml():
     p("        <components>")
     casella(p, CHECKBOX[0])
     bottone(p, 221, NO_OP, 32, 453, " ")
+    bottone(p, 222, RIAVVIA, 35, 454, "Restart iDrive")
     p("        </components>")
     p("      </hmiState>")
-    # 120 factory pictures back
+    # 120 factory pictures back: the checkbox first as on page 115 (with the state row first the HMI put the focus on it
+    # in 2 openings out of 5, emulator 2026-12-17_0930), then the state and the result
     p(f'      <hmiState id="120" parentId="100" text="{TITOLO}" textModel="3">')
     p("        <components>")
-    bottone(p, 230, NO_OP, 33, 461, " ")
     casella(p, CHECKBOX[1])
+    bottone(p, 230, NO_OP, 33, 461, " ")
     bottone(p, 232, NO_OP, 34, 462, " ")
+    bottone(p, 233, RIAVVIA, 36, 463, "Restart iDrive")
+    p("        </components>")
+    p("      </hmiState>")
+    # 130 pictures in the head unit (a list as the menu)
+    p(f'      <hmiState id="130" parentId="100" text="{TITOLO}" textModel="3">')
+    p("        <components>")
+    for r in range(8):
+        bottone(p, 240 + r, GALLERIA["premi"][r], GALLERIA["sel"] + r, GALLERIA["mod"] + r, " ")
     p("        </components>")
     p("      </hmiState>")
     p("    </hmiStates>")

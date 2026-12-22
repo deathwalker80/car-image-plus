@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using CarImagePlus.Core;
@@ -21,6 +22,7 @@ namespace CarImagePlus.UI
         private HeadUnit? _hu;
         private CarTool? _tool;
         private CarState? _car;
+        private List<GalleryItem>? _gallery;            // read once per connection
         private Preparation? _prep;
         private string _pngPath = "";
         private string _smallPath = "";
@@ -51,9 +53,11 @@ namespace CarImagePlus.UI
         private Button _btnConnect = null!;
         private Button _btnRead = null!;
         private Button _btnChoose = null!;
+        private Button _btnGallery = null!;
         private Button _btnPrepare = null!;
         private Button _btnInstall = null!;
         private Button _btnRestore = null!;
+        private Button _btnReboot = null!;
 
         public MainForm()
         {
@@ -198,9 +202,11 @@ namespace CarImagePlus.UI
             _btnConnect = Action(bar, L.T("Collega", "Connect"), true, DoConnect);
             _btnRead = Action(bar, L.T("Rileggi l'auto", "Read the car again"), false, () => RunTask(L.T("Lettura delle immagini dell'auto", "Reading the pictures of the car"), ReadCar));
             _btnChoose = Action(bar, L.T("Scegli il PNG...", "Choose the PNG..."), false, DoChoose);
+            _btnGallery = Action(bar, L.T("Scegli dalla testata...", "Choose from the head unit..."), false, DoGallery);
             _btnPrepare = Action(bar, L.T("Prepara", "Prepare"), false, DoPrepare);
             _btnInstall = Action(bar, L.T("Installa", "Install"), true, DoInstall);
             _btnRestore = Action(bar, L.T("Rimetti quelle di fabbrica", "Put the factory ones back"), false, DoRestore);
+            _btnReboot = Action(bar, L.T("Riavvia la testata", "Restart the head unit"), false, DoReboot);
             root.Controls.Add(bar, 0, 4);
 
             // log
@@ -230,6 +236,13 @@ namespace CarImagePlus.UI
             root.Controls.Add(logOuter, 0, 5);
 
             Controls.Add(root);
+            // the window never gets narrower than its row of buttons, whatever the language and the scale of Windows
+            int row = bar.Padding.Horizontal + 16 + (Width - ClientSize.Width);
+            foreach (Button b in _actions)
+            {
+                row += b.GetPreferredSize(Size.Empty).Width + b.Margin.Horizontal;
+            }
+            MinimumSize = new Size(Math.Max(1100, row), 760);
             ResumeLayout(true);
             RefreshState();
         }
@@ -305,7 +318,7 @@ namespace CarImagePlus.UI
             f.Controls.Add(Theme.Label(L.T("Come metterla", "How to put it in"), Theme.Small, Theme.Dim));
             _modeAuto = Theme.Radio(L.T("Automatica (consigliata)", "Automatic (recommended)"), true);
             _modeFit = Theme.Radio(L.T("Sempre adattata al posto dell'auto", "Always fitted to the car's place"), false);
-            _modeExact = Theme.Radio(L.T("Esatta, tenuta com'e'", "Exact, kept as it is"), false);
+            _modeExact = Theme.Radio(L.T("Esatta, tenuta com'è", "Exact, kept as it is"), false);
             f.Controls.Add(_modeAuto);
             f.Controls.Add(_modeFit);
             f.Controls.Add(_modeExact);
@@ -403,13 +416,15 @@ namespace CarImagePlus.UI
                 {
                     throw new StepException(L.T("Nessuna testata risponde sulla porta 22 (provati: ", "No head unit answers on port 22 (tried: ")
                         + string.Join(", ", new[] { host }.Where(h => h.Length > 0).Concat(DiagNet.DefaultHosts))
-                        + L.T("). Controlla il cavo ENET e che SSH sia aperto.", "). Check the ENET cable and that SSH is open."));
+                        + L.T("). Controlla il cavo ENET e che SSH sia aperto. Uno SSH temporaneo (es. Bavarian SSH) si chiude a ogni riavvio della testata e va riaperto.",
+                            "). Check the ENET cable and that SSH is open. A temporary SSH (e.g. Bavarian SSH) closes every time the head unit restarts and must be opened again."));
                 }
                 _hu = HeadUnit.Connect(found, pwd);
                 _settings.Host = found;
                 _hu.TransferSelfTest();
                 _tool = new CarTool(_hu);
                 _tool.Deploy();
+                _gallery = null;
                 ReadCar();
                 BeginInvoke(new Action(() => _host.Text = found));
             }, false);
@@ -451,6 +466,58 @@ namespace CarImagePlus.UI
             {
                 DoPrepare();
             }
+        }
+
+        /// <summary>The picture of another car that the head unit already has: read from there, kept on the PC, then used as any PNG.</summary>
+        private void DoGallery()
+        {
+            RunTask(L.T("Lettura delle immagini delle altre auto nella testata", "Reading the pictures of the other cars in the head unit"), () =>
+            {
+                CarTool tool = _tool ?? throw new StepException(L.T("Prima collega la testata.", "Connect the head unit first."));
+                _gallery ??= tool.Gallery();
+                if (_gallery.Count == 0)
+                {
+                    throw new StepException(L.T("Nella testata non ci sono immagini di altre auto.", "The head unit has no pictures of other cars."));
+                }
+            }, true, ChooseFromGallery);
+        }
+
+        private void ChooseFromGallery()
+        {
+            List<GalleryItem>? items = _gallery;
+            if (items == null)
+            {
+                return;
+            }
+            string? big = AskGallery(items, _two ? L.T("Immagini nella testata - vettura grande", "Pictures in the head unit - big car") : L.T("Immagini nella testata", "Pictures in the head unit"));
+            if (big == null)
+            {
+                return;
+            }
+            string? small = _two ? AskGallery(items, L.T("Immagini nella testata - vettura piccola", "Pictures in the head unit - small car")) : null;
+            _pngPath = big;
+            _smallPath = small ?? "";
+            _prep = null;
+            ShowNames();
+            _pngInfo.Text = "";
+            ShowPreparation();
+            if (_hu != null && _hu.Connected && _car != null && (!_two || _smallPath.Length > 0))
+            {
+                DoPrepare();
+            }
+        }
+
+        private string? AskGallery(List<GalleryItem> items, string title)
+        {
+            using var f = new GalleryForm(title, items);
+            if (f.ShowDialog(this) != DialogResult.OK || f.Chosen == null)
+            {
+                return null;
+            }
+            string path = Path.Combine(AppPaths.FromUnit, f.Chosen.Name + ".png");
+            File.WriteAllBytes(path, f.Chosen.Png);
+            Log.Write("Immagine scelta dalla testata: " + f.Chosen.Name + " (" + f.Chosen.Path + ", " + f.Chosen.Png.Length + " byte, sha256 " + Hash.Sha256(f.Chosen.Png) + ")");
+            return path;
         }
 
         private string? AskPng(string title)
@@ -527,9 +594,9 @@ namespace CarImagePlus.UI
             string list = string.Join("\n", _prep.Items.Where(i => i.Ok).Select(i => "  " + i.Target.Rel));
             if (!Confirm(L.T("Installo " + n + " immagini nuove dell'auto " + _car.Series + ":\n", "Install " + n + " new pictures of the car " + _car.Series + ":\n") + list + "\n\n"
                 + L.T("Prima salvo sul PC una copia di quelle in uso; le immagini di fabbrica restano anche sulla testata (Rimetti quelle di fabbrica). "
-                    + "Si vedono dopo il riavvio della testata (tasto di accensione tenuto premuto 30 secondi).\n\nProcedo?",
+                    + "Si vedono dopo il riavvio della testata (pulsante Riavvia la testata).\n\nProcedo?",
                     "First a copy of the pictures in use is saved on the PC; the factory pictures stay on the head unit too (Put the factory ones back). "
-                    + "They show after a reboot of the head unit (power button held for 30 seconds).\n\nGo ahead?")))
+                    + "They show after a restart of the head unit (button Restart the head unit).\n\nGo ahead?")))
             {
                 return;
             }
@@ -542,10 +609,10 @@ namespace CarImagePlus.UI
                 ReadCar();
                 if (!r.Ok)
                 {
-                    throw new StepException(r.Get("message"));
+                    throw new StepException(L.Accenti(r.Get("message")));
                 }
-                Log.Write("OK: " + r.Get("message"));
-                BeginInvoke(new Action(() => Info(r.Get("message"))));
+                Log.Write("OK: " + L.Accenti(r.Get("message")));
+                BeginInvoke(new Action(() => Info(L.Accenti(r.Get("message")))));
             });
         }
 
@@ -556,7 +623,7 @@ namespace CarImagePlus.UI
                 Warn(L.T("Prima collega la testata.", "Connect the head unit first."));
                 return;
             }
-            if (_car.Changed == 0 && !Confirm(L.T("Le immagini risultano gia' quelle di fabbrica. Le riscrivo lo stesso?", "The pictures already look like the factory ones. Write them again anyway?")))
+            if (_car.Changed == 0 && !Confirm(L.T("Le immagini risultano già quelle di fabbrica. Le riscrivo lo stesso?", "The pictures already look like the factory ones. Write them again anyway?")))
             {
                 return;
             }
@@ -574,10 +641,62 @@ namespace CarImagePlus.UI
                 ReadCar();
                 if (!r.Ok)
                 {
-                    throw new StepException(r.Get("message"));
+                    throw new StepException(L.Accenti(r.Get("message")));
                 }
-                Log.Write("OK: " + r.Get("message"));
-                BeginInvoke(new Action(() => Info(r.Get("message"))));
+                Log.Write("OK: " + L.Accenti(r.Get("message")));
+                BeginInvoke(new Action(() => Info(L.Accenti(r.Get("message")))));
+            });
+        }
+
+        private void DoReboot()
+        {
+            if (!Confirm(L.T("Riavvio la testata con il suo comando di riavvio (OnOffDSICommander appreset): lo schermo si spegne e la testata riparte da sola, "
+                    + "rileggendo le immagini dell'auto. Si riavvia solo la testata.\n\n"
+                    + "Fallo ad auto ferma. Durante un aggiornamento software o un cambio delle immagini il riavvio viene rifiutato.\n\nProcedo?",
+                    "The head unit is restarted with its own restart command (OnOffDSICommander appreset): the screen turns off and the head unit starts again by itself, "
+                    + "reading the pictures of the car again. Only the head unit restarts.\n\n"
+                    + "Do it with the car stopped. During a software update or a change of the pictures the restart is refused.\n\nGo ahead?")))
+            {
+                return;
+            }
+            RunTask(L.T("Riavvio della testata", "Restarting the head unit"), () =>
+            {
+                CarTool tool = _tool ?? throw new StepException(L.T("Prima collega la testata.", "Connect the head unit first."));
+                HeadUnit hu = _hu ?? throw new StepException(L.T("Prima collega la testata.", "Connect the head unit first."));
+                ToolReport? r = tool.Reboot();
+                if (r != null && !r.Ok)
+                {
+                    throw new StepException(L.Accenti(r.Get("message")));
+                }
+                Log.Write(L.T("Riavvio chiesto: aspetto che la testata riparta (al massimo 2 minuti).", "Restart asked: waiting for the head unit to start again (2 minutes at most)."));
+                RestartOutcome o = tool.WaitRestart(r?.Get("marker") ?? "", 22, 120, 240);
+                _tool = null;
+                _car = null;
+                _hu = null;
+                hu.Dispose();
+                BeginInvoke(new Action(ShowCar));
+                string msg;
+                switch (o)
+                {
+                    case RestartOutcome.SshKept:
+                    case RestartOutcome.SshBack:
+                        msg = L.T("Testata riavviata. Quando lo schermo è tornato, premi Collega per rileggerla.",
+                            "Head unit restarted. When the screen is back, press Connect to read it again.");
+                        break;
+                    case RestartOutcome.SshClosed:
+                        msg = L.T("Il collegamento è caduto e SSH non risponde più. Se SSH era aperto con uno strumento temporaneo (es. Bavarian SSH) è normale: "
+                                + "si chiude al riavvio della testata. Riaprilo, poi premi Collega.",
+                            "The connection fell and SSH does not answer any more. If SSH was opened with a temporary tool (e.g. Bavarian SSH) this is normal: "
+                                + "it closes when the head unit restarts. Open it again, then press Connect.");
+                        break;
+                    default:
+                        throw new StepException(L.T("Il comando di riavvio è stato accettato, ma dopo 2 minuti la testata risponde ancora e non vedo segni del riavvio. "
+                                + "Guarda lo schermo: se non si è mai spento, il riavvio non è partito. Il resoconto è nel log.",
+                            "The restart command was accepted, but after 2 minutes the head unit still answers and nothing shows that it restarted. "
+                                + "Look at the screen: if it never turned off, the restart did not start. The report is in the log."));
+                }
+                Log.Write(msg);
+                BeginInvoke(new Action(() => Info(msg)));
             });
         }
 
@@ -620,16 +739,16 @@ namespace CarImagePlus.UI
             }
             foreach (Prepared p in _prep.Items)
             {
-                string how = (p.Mode == "esatta" ? L.T("tenuta com'e'", "kept as it is") : L.T("adattata al posto dell'auto", "fitted to the car's place"))
+                string how = (p.Mode == "esatta" ? L.T("tenuta com'è", "kept as it is") : L.T("adattata al posto dell'auto", "fitted to the car's place"))
                     + (p.FromSmall ? L.T(" (PNG piccola)", " (small PNG)") : "");
-                _new.Add(p.Png, p.Target.Label, p.Ok ? how : p.Result, p.Ok ? Theme.Good : Theme.Bad);
+                _new.Add(p.Png, p.Target.Label, p.Ok ? how : L.Accenti(p.Result), p.Ok ? Theme.Good : Theme.Bad);
             }
         }
 
         private static string PrepFailure(Preparation p)
         {
             string first = p.Items.Select(i => i.Result).FirstOrDefault(r => r.Length > 0 && r != "ok") ?? "";
-            return first.Length > 0 ? first : p.Message;
+            return L.Accenti(first.Length > 0 ? first : p.Message);
         }
 
         private void OnLogLine(string block)
@@ -677,7 +796,7 @@ namespace CarImagePlus.UI
         }
 
         /// <summary>Runs work off the UI thread; buttons are disabled until it ends; errors are written in clear.</summary>
-        private void RunTask(string title, Action work, bool needsUnit = true)
+        private void RunTask(string title, Action work, bool needsUnit = true, Action? then = null)
         {
             if (_busy)
             {
@@ -730,6 +849,10 @@ namespace CarImagePlus.UI
                     if (error != null)
                     {
                         MessageBox.Show(this, error, title, MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    }
+                    else
+                    {
+                        then?.Invoke();
                     }
                 }));
             });

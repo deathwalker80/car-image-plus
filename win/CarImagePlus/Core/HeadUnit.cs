@@ -259,7 +259,7 @@ namespace CarImagePlus.Core
             string[] names = nodes.Text.Split(new[] { '\n', '\r', ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
             if (!names.Contains("hu-omap"))
             {
-                throw new StepException(L.T("In /net non c'e' hu-omap: questa non e' una NBT EVO come quelle previste.",
+                throw new StepException(L.T("In /net non c'è hu-omap: questa non è una NBT EVO come quelle previste.",
                     "hu-omap is not in /net: this is not an NBT EVO as expected."));
             }
             _jacintoNode = names.FirstOrDefault(n => n.Contains("jacinto")) ?? "";
@@ -377,7 +377,7 @@ namespace CarImagePlus.Core
             byte[]? back = TryRead(omapPath);
             if (back == null || !back.SequenceEqual(data))
             {
-                throw new StepException(L.T("Il file copiato non e' identico all'originale: ", "The copied file differs from the original: ") + omapPath);
+                throw new StepException(L.T("Il file copiato non è identico all'originale: ", "The copied file differs from the original: ") + omapPath);
             }
         }
 

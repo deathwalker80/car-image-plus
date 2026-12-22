@@ -107,6 +107,39 @@ static inline const char* ci_error_short(int e) {
     default: return "errore sconosciuto";
     }
 }
+/* the same texts in English (carimage-tool --lang en) */
+static inline const char* ci_error_text_en(int e) {
+    switch (e) {
+    case CI_OK: return "ok";
+    case CI_E_NOT_PNG: return "not a PNG file";
+    case CI_E_CRC: return "damaged PNG file (CRC check failed)";
+    case CI_E_HEADER: return "PNG header not valid";
+    case CI_E_TOO_BIG: return "picture too big (4096 pixels per side and 4 million pixels at most)";
+    case CI_E_FORMAT: return "PNG format not supported";
+    case CI_E_ZLIB: return "damaged compressed data in the PNG";
+    case CI_E_DATA: return "PNG pixel data missing or damaged";
+    case CI_E_MEMORY: return "out of memory";
+    case CI_E_PALETTE: return "colour palette missing or damaged";
+    case CI_E_EMPTY: return "empty picture: no visible pixel";
+    case CI_E_OPAQUE: return "background not transparent: a PNG with the car cut out is needed (transparent background)";
+    case CI_E_VERIFY: return "the PNG written does not give back the same pixels";
+    default: return "unknown error";
+    }
+}
+static inline const char* ci_error_short_en(int e) {
+    switch (e) {
+    case CI_OK: return "ok";
+    case CI_E_NOT_PNG: return "not a PNG";
+    case CI_E_CRC: case CI_E_ZLIB: case CI_E_DATA: return "damaged PNG";
+    case CI_E_HEADER: case CI_E_FORMAT: case CI_E_PALETTE: return "PNG type not supported";
+    case CI_E_TOO_BIG: return "too big (4096 px at most)";
+    case CI_E_MEMORY: return "out of memory";
+    case CI_E_EMPTY: return "empty picture";
+    case CI_E_OPAQUE: return "background not clear";
+    case CI_E_VERIFY: return "write error";
+    default: return "unknown error";
+    }
+}
 
 /* ------------------------------------------------------------------------------------------------ checksums */
 static ci_u32 ci_crc_table[256];

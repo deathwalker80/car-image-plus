@@ -100,15 +100,31 @@ def main():
     base.paste(sopra.crop((168, 50, 840, 114)), (168, 50))
     mini = lambda n: Image.open(os.path.join(a.miniature, n)).convert("RGBA")
     ripristina = Image.open(os.path.join(QUI, "anteprime", "icona-ripristina.png")).convert("RGBA")
+    segno = Image.open(os.path.join(QUI, "anteprime", "segno.png")).convert("RGBA")
+    vuota = Image.new("RGBA", (63, 54), (0, 0, 0, 0))
 
-    # 100 menu: the car now, the PNG of the stick with their thumbnails, factory pictures back (5 rows on the screen)
+    # 100 menu: the car now, the PNG of the stick with their thumbnails (5 rows on the screen), and turned to its end
     im = base.copy()
-    riga(im, 0, "F60: immagini di fabbrica", mini("_auto.png"))
+    riga(im, 0, "F60: factory pictures", mini("_auto.png"))
     riga(im, 1, "a-mia-f60.png", mini("sel/a-mia-f60.png"), fuoco=True)
     riga(im, 2, "c-grande.png", mini("c-grande.png"))
-    riga(im, 3, "fabbrica-f60.png", mini("rossa-nuova.png"))
-    riga(im, 4, "Rimetti quelle di fabbrica", ripristina)
+    riga(im, 3, "rossa-nuova.png", mini("rossa-nuova.png"))
+    riga(im, 4, "Pictures in the head unit", vuota)
     im.save(os.path.join(a.out, "hu-100-menu.png"))
+    im = base.copy()
+    riga(im, 0, "a-mia-f60.png", mini("a-mia-f60.png"))
+    riga(im, 1, "c-grande.png", mini("c-grande.png"))
+    riga(im, 2, "rossa-nuova.png", mini("rossa-nuova.png"))
+    riga(im, 3, "Pictures in the head unit", segno, fuoco=True)
+    riga(im, 4, "Put the factory ones back", ripristina)
+    im.save(os.path.join(a.out, "hu-100-menu-fondo.png"))
+
+    # 130 the pictures in the head unit. The F60 thumbnail stands in for every car: the pictures of the other cars are in
+    # the head unit and not here
+    im = base.copy()
+    for k, n in enumerate(("F54", "F55", "F56", "F56 BEV", "F57")):
+        riga(im, k, n, mini("sel/_auto.png" if k == 2 else "_auto.png"), fuoco=k == 2)
+    im.save(os.path.join(a.out, "hu-130-galleria.png"))
 
     # 110 the chosen PNG: the preview card and two rows under it (positioned rows, the HMI draws them)
     # page 10 without the old card and rows: that part from the clean page 11 (same background, no card); the card is
@@ -120,22 +136,26 @@ def main():
     pag.alpha_composite(card, (306, 114))                 # y 66 instead of 74: 8 px higher than screenshot 10
     pag = pag.convert("RGB")
     d = ImageDraw.Draw(pag)
-    # the state is a label: plain text, no focus; the focus bar is on the only row, "Installa questa immagine"
-    d.text((310, 343), "4 pronte, alcune adattate all'auto", font=font(), fill=BIANCO, anchor="lm")
+    # the state is a label: plain text, no focus; the focus bar is on the only row, "Install this picture"
+    # label at y 286 (text about 317-350 on the screen) in the cyan the HMI gives labels (emulator 2026-12-17_0930, e3-3)
+    d.text((310, 333), "5 ready, some fitted", font=font(), fill=(110, 214, 232), anchor="lm")
     d.rounded_rectangle((306, 369, 1077, 415), 3, fill=BIANCO, outline=(200, 200, 200))
-    d.text((310, 392), "Installa questa immagine", font=font(), fill=NERO, anchor="lm")
+    d.text((310, 392), "Install this picture", font=font(), fill=NERO, anchor="lm")
     pag.save(os.path.join(a.out, "hu-110-anteprima.png"))
 
-    # 115 install: checkbox and result (list)
+    # 115 install: checkbox, result, restart (list)
     im = base.copy()
-    riga(im, 0, "Installa questa immagine", fuoco=True, casella=True)
-    riga(im, 1, "Fatto: si vede dopo il riavvio")
+    riga(im, 0, "Install this picture", casella=False)
+    riga(im, 1, "5 changed: show after restart")
+    riga(im, 2, "Restart iDrive", fuoco=True)
     im.save(os.path.join(a.out, "hu-115-installa.png"))
 
-    # 120 factory pictures back (list)
+    # 120 factory pictures back: checkbox, state, result, restart after its first press (list)
     im = base.copy()
-    riga(im, 0, "4 immagini cambiate su 4")
-    riga(im, 1, "Rimetti le immagini di fabbrica", fuoco=True, casella=False)
+    riga(im, 0, "Put the factory pictures back", casella=False)
+    riga(im, 1, "All factory (5 pictures)")
+    riga(im, 2, "5 restored: show after restart")
+    riga(im, 3, "Press again to restart", fuoco=True)
     im.save(os.path.join(a.out, "hu-120-ripristino.png"))
 
     # MINI Connected: the row of the app with the new icon (white with a dark edge), focused

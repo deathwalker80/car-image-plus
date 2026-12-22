@@ -17,6 +17,36 @@ namespace CarImagePlus.Core
         {
             return English ? en : it;
         }
+
+        /// <summary>
+        /// The Italian texts of carimage-tool are plain ASCII (the iDrive shows only those): "gia'", "e'", "com'e'".
+        /// On the PC they are shown with their accented letters.
+        /// </summary>
+        public static string Accenti(string s)
+        {
+            if (string.IsNullOrEmpty(s))
+            {
+                return s;
+            }
+            s = System.Text.RegularExpressions.Regex.Replace(s, @"\b(gi|pi|cos|perch|poich|n|s|pu|ci|cio|verr|sar|potr|funzioner|citt|qualit|novit|met|virt)([aeiou])'(?=$|[\s,.;:!?)])",
+                m => m.Groups[1].Value + Accentata(m.Groups[1].Value, m.Groups[2].Value[0]));
+            s = System.Text.RegularExpressions.Regex.Replace(s, @"(^|[\s(])([Ee])'(?=$|[\s,.;:!?)])", m => m.Groups[1].Value + (m.Groups[2].Value == "E" ? "È" : "è"));
+            s = s.Replace("c'e'", "c'è").Replace("com'e'", "com'è");
+            return s;
+        }
+
+        private static string Accentata(string radice, char v)
+        {
+            bool acuta = v == 'e' && (radice == "perch" || radice == "poich" || radice == "n" || radice == "s");
+            switch (v)
+            {
+                case 'a': return "à";
+                case 'e': return acuta ? "é" : "è";
+                case 'i': return "ì";
+                case 'o': return "ò";
+                default: return "ù";
+            }
+        }
     }
 
     public static class AppInfo
@@ -64,6 +94,8 @@ namespace CarImagePlus.Core
         public static string Logs { get { return Sub("logs"); } }
         /// <summary>Copies on the PC of the pictures read from the head unit (factory and current), one folder per car.</summary>
         public static string PcCopies { get { return Sub("copie"); } }
+        /// <summary>Pictures of other cars chosen from the head unit's own.</summary>
+        public static string FromUnit { get { return Sub("dalla-testata"); } }
         public static string SettingsFile { get { return Path.Combine(Root, "settings.json"); } }
     }
 

@@ -145,6 +145,28 @@ namespace CarImagePlus.Core
         public bool Ok { get; set; }
     }
 
+    /// <summary>A factory picture of another car that the head unit has already (carimage-tool gallery).</summary>
+    public sealed class GalleryItem
+    {
+        /// <summary>Series, with what follows it in the name of the file: "F56", "F56 BEV".</summary>
+        public string Name { get; set; } = "";
+        public string Path { get; set; } = "";
+        public byte[] Png { get; set; } = Array.Empty<byte>();
+    }
+
+    /// <summary>What was seen after the restart command.</summary>
+    public enum RestartOutcome
+    {
+        /// <summary>Restarted, the SSH connection still up.</summary>
+        SshKept,
+        /// <summary>The connection fell and SSH answers again.</summary>
+        SshBack,
+        /// <summary>The connection fell and SSH does not answer (a temporary SSH closes at every start of the unit).</summary>
+        SshClosed,
+        /// <summary>The head unit still answers and nothing shows that it restarted.</summary>
+        NoSign,
+    }
+
     /// <summary>
     /// carimage-tool over SSH: the same program the plugin in MINI Connected / ConnectedDrive starts on the head unit.
     /// It is copied into the staging folder on hu-omap (/var partition, where programs run) and started there with
@@ -207,7 +229,7 @@ namespace CarImagePlus.Core
             }
             string report = HeadUnit.Stage + "/report.txt";
             _hu.OmapShell("rm -f " + report, 20, null, true);
-            CmdResult r = _hu.Run("on -f " + HeadUnit.Omap + " " + _exe + " " + args + " --out " + report + " 2>&1", timeoutSec);
+            CmdResult r = _hu.Run("on -f " + HeadUnit.Omap + " " + _exe + " " + args + (L.English ? " --lang en" : "") + " --out " + report + " 2>&1", timeoutSec);
             if (r.TimedOut)
             {
                 throw new StepException(L.T("carimage-tool non ha risposto entro ", "carimage-tool did not answer within ") + timeoutSec + " s.");
@@ -232,7 +254,7 @@ namespace CarImagePlus.Core
             ToolReport rep = Run("scan", 120);
             if (!rep.Ok)
             {
-                throw new StepException(rep.Get("message"));
+                throw new StepException(L.Accenti(rep.Get("message")));
             }
             var st = new CarState
             {
@@ -343,6 +365,123 @@ namespace CarImagePlus.Core
         {
             _hu.RemountRw();
             return Run("restore", 300);
+        }
+
+        /// <summary>
+        /// Restarts the iDrive: carimage-tool reboot runs the unit's own OnOffDSICommander appreset (as MTools, iDriveDeck
+        /// and nbt-evo-toolkit), with the library folders MTools gives it. Refused by carimage-tool while the
+        /// pictures are being changed or a software update runs. Null when the unit went down before its report could
+        /// be read (the restart started).
+        /// </summary>
+        public ToolReport? Reboot()
+        {
+            if (_exe.Length == 0)
+            {
+                Deploy();
+            }
+            string report = HeadUnit.Stage + "/report.txt";
+            _hu.OmapShell("rm -f " + report, 20, null, true);
+            _hu.OmapShell("PATH=/bin:/usr/bin:/sbin:/usr/sbin:/opt/sys/bin:/opt/car/bin:/opt/core/bin "
+                + "LD_LIBRARY_PATH=/lib:/usr/lib:/boot/lib:/opt/sys/lib:/fs/sda0/lib:/lib/graphics/omap5430:/opt/car/lib:/opt/core/lib "
+                + "GRAPHICS_ROOT=/lib/graphics/omap5430 "
+                + _exe + " reboot" + (L.English ? " --lang en" : "") + " --out " + report + " 2>&1", 90);
+            byte[]? data = null;
+            try
+            {
+                if (_hu.Connected)
+                {
+                    data = _hu.Download(report);
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Write("Resoconto di carimage-tool reboot non letto (" + ex.Message + "): la testata si sta spegnendo");
+            }
+            if (data == null)
+            {
+                return null;
+            }
+            ToolReport rep = ToolReport.Parse(Encoding.UTF8.GetString(data));
+            Log.Write("Resoconto di carimage-tool:\n" + rep.Raw.TrimEnd());
+            return rep;
+        }
+
+        /// <summary>
+        /// Waits for the restart asked by Reboot. The restart empties /tmp of the head unit: the file carimage-tool put
+        /// there first (marker) tells it when SSH stays up; otherwise the connection falls and SSH is waited for.
+        /// </summary>
+        public RestartOutcome WaitRestart(string marker, int port, int restartSec, int sshSec)
+        {
+            DateTime end = DateTime.Now.AddSeconds(restartSec);
+            int silent = 0;
+            while (DateTime.Now < end)
+            {
+                string answer = "";
+                try
+                {
+                    if (_hu.Connected)
+                    {
+                        answer = marker.Length > 0 ? _hu.OmapShell("test -f " + marker + " && echo CIP-THERE || echo CIP-GONE", 10, null, true).Text
+                            : _hu.OmapShell("echo CIP-THERE", 10, null, true).Text;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Log.Write("Durante il riavvio: " + ex.Message);
+                }
+                if (answer.Contains("CIP-GONE"))
+                {
+                    return RestartOutcome.SshKept;
+                }
+                if (answer.Contains("CIP-THERE"))
+                {
+                    silent = 0;
+                }
+                else if (!_hu.Connected || !DiagNet.PortOpen(_hu.Host, port, 1500) || ++silent >= 3)
+                {
+                    Log.Write(L.T("Collegamento caduto: la testata si sta riavviando, aspetto SSH (al massimo ", "Connection lost: the head unit is restarting, waiting for SSH (at most ") + sshSec + " s).");
+                    DateTime sshEnd = DateTime.Now.AddSeconds(sshSec);
+                    while (DateTime.Now < sshEnd)
+                    {
+                        if (DiagNet.PortOpen(_hu.Host, port, 1500))
+                        {
+                            return RestartOutcome.SshBack;
+                        }
+                        System.Threading.Thread.Sleep(2000);
+                    }
+                    return RestartOutcome.SshClosed;
+                }
+                System.Threading.Thread.Sleep(2000);
+            }
+            return RestartOutcome.NoSign;
+        }
+
+        /// <summary>The factory pictures of the other cars in the head unit, whole (only read: nothing is changed there).</summary>
+        public List<GalleryItem> Gallery()
+        {
+            ToolReport rep = Run("gallery " + DataDir + "/gallery", 300);
+            if (!rep.Ok)
+            {
+                throw new StepException(L.Accenti(rep.Get("message")));
+            }
+            var list = new List<GalleryItem>();
+            int n = rep.Int("gallery");
+            for (int i = 0; i < n; i++)
+            {
+                var g = new GalleryItem { Name = rep.Get("g" + i + ".name"), Path = rep.Get("g" + i + ".path") };
+                if (!System.Text.RegularExpressions.Regex.IsMatch(g.Path, @"^/[A-Za-z0-9_./-]+$") || !System.Text.RegularExpressions.Regex.IsMatch(g.Name, @"^[A-Z0-9 ]+$"))
+                {
+                    Log.Write("Immagine saltata, nome non previsto: " + g.Path);
+                    continue;
+                }
+                byte[]? png = _hu.Download(g.Path);
+                if (png != null)
+                {
+                    g.Png = png;
+                    list.Add(g);
+                }
+            }
+            return list;
         }
 
         /// <summary>Takes away the prepared pictures of this program (the staging folder is emptied by HeadUnit.CleanStage).</summary>

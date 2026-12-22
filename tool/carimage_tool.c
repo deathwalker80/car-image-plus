@@ -8,8 +8,11 @@
  *   carimage-tool prepare SRC.png DIR [--small SRC2.png] [--mode auto|fit|exact] [--series S] --out FILE
  *   carimage-tool apply   DIR [--series S] --out FILE
  *   carimage-tool restore [--series S] --out FILE
+ *   carimage-tool gallery DIR [--series S] --out FILE   (factory pictures of the other cars in the head unit)
  *   carimage-tool started   (the HMI started: probation count, see below)
  *   carimage-tool healthy   (the HMI has run for a minute)
+ *   carimage-tool reboot  --out FILE   (restarts the iDrive, see below)
+ *   --lang en: the texts of the report in English (Italian without it)
  *
  * Which pictures: the car's series is read from the "Model=" line of the CarPlay settings the head unit writes from
  * its coding (/var/opt/conn/carplay/carplay.ini, e.g. Model=F60-NBTEvo-...; the same source CalgonDD's MTools uses).
@@ -38,6 +41,27 @@
  * "started" at every HMI start and "healthy" after a minute. 3 starts in a row that never reach the minute: the
  * factory pictures go back by themselves. 3 healthy starts end the probation.
  *
+ * Restart ("reboot", the row "Restart iDrive" of the plugin and the button of the Windows program): the unit's own
+ * command /opt/car/bin/OnOffDSICommander appreset (or /opt/core/bin/...): it starts the applications of the head unit
+ * again, HMI included, and the HMI reads its pictures at the start. The same command MTools (its author ran it in his
+ * car, from the plugin), iDriveDeck and nbt-evo-toolkit use to show a new picture; "ecureset" (NBT-AAD), the whole
+ * reset of the unit, was never seen in a car. nbt-evo-toolkit: appreset empties /tmp, so a file put there first
+ * (/tmp/carimageplus-reset, reported as marker=) tells the Windows program that the restart happened.
+ * Refused while a change of the pictures runs (/var/opt/carimageplus/busy, written by apply and restore with their
+ * pid) and while a software update runs (SwdlMaster / SwdlSlave in /proc/<pid>/exefile). The start of the HMI that ends
+ * this way does not count as a short start for the probation. It gets the environment of carimage-tool: the plugin and
+ * the Windows program give it the library folders MTools gives it, without LD_PRELOAD. Its output goes into the log.
+ * Only libc functions already used on the car: open/close (fd 1 and 2 of the command are reopened on reboot-out.txt),
+ * spawnv (as mount), sync (NBT-AAD), getpid (the plugin).
+ *
+ * BMW without a picture of its own (M2 F87, M3 F80, F10...): no file has its series in the name. The iDrive chooses
+ * from its list <brand>/id6l/assetDB/resources.ptr: every bundle of START_MAIN_PADS_MYV_SIMPLEBC_GRAPHIC has the
+ * numbers of the cars it is for (variantFlag), one is for every car not in its list (orNotVariantFlag). The same rule
+ * is used here (M list, then BMW list, then the default one). Numbers read in the list of an F60 (HMI 2111).
+ *
+ * Gallery ("gallery DIR"): the factory pictures of the other cars of the same brand that the head unit has already
+ * (big ones of the iDrive 6 style), with a thumbnail each in DIR; "prepare" takes the path of one like any other PNG.
+ *
  * Every division by a variable goes through ci_udiv: no compiler helper is needed (checked with llvm-nm -u).
  * Report: key=value lines in --out FILE; log: /var/opt/carimageplus/carimage.log (kept below 256 KB).
  */
@@ -53,7 +77,19 @@
 #include <time.h>
 #define CIT_DNAME(e) (((struct dirent*)(e))->d_name)
 #define P_WAIT 0
-static int spawnv(int mode, const char* path, char* const argv[]) { (void)mode; (void)path; (void)argv; return 0; }   /* PC: never mounts */
+/* PC: never mounts; for the restart it prints what it was given (into reboot-out.txt) and answers CIT_TEST_RESET_RC */
+static int spawnv(int mode, const char* path, char* const argv[]) {
+    const char* rc = getenv("CIT_TEST_RESET_RC");
+    int i;
+    (void)mode;
+    if (!strstr(path, "OnOffDSICommander")) return 0;
+    printf("fake %s", path);
+    for (i = 1; argv[i]; ++i) printf(" %s", argv[i]);
+    printf("\nenv PATH=%s\nenv LD_LIBRARY_PATH=%s\nenv LD_PRELOAD=%s\n", getenv("PATH") ? getenv("PATH") : "",
+           getenv("LD_LIBRARY_PATH") ? getenv("LD_LIBRARY_PATH") : "", getenv("LD_PRELOAD") ? getenv("LD_PRELOAD") : "");
+    fflush(stdout);
+    return rc ? atoi(rc) : 0;
+}
 #else
 typedef unsigned int size_t;
 typedef int ssize_t;
@@ -76,6 +112,8 @@ int snprintf(char*, size_t, const char*, ...);
 int vsnprintf(char*, size_t, const char*, va_list);
 size_t strlen(const char*);
 int spawnv(int, const char*, char* const[]);
+void sync(void);
+int getpid(void);
 long time(long*);
 void* localtime_r(const long*, void*);
 void exit(int);
@@ -85,6 +123,7 @@ void exit(int);
 #define O_TRUNC 0x200      /* QNX: 001000 */
 #define O_APPEND 0x08      /* QNX: 000010 */
 #define F_OK 0
+#define X_OK 1
 #define W_OK 2
 #define R_OK 4
 #define P_WAIT 0
@@ -102,7 +141,7 @@ static const char* cit_dname(void* ent) {      /* QNX 6.5 struct dirent: name at
 
 #include "../core/carimg.h"
 
-#define CIT_VERSION "0.0.1"
+#define CIT_VERSION "0.1.0"
 
 /* ---------------------------------------------------------------------------------------------- paths (overridable on the PC) */
 static char g_root[256] = "";            /* "" on the head unit; a test root on the PC */
@@ -187,6 +226,12 @@ static void lg(const char* fmt, ...) {               /* one log line, with the t
     fd = open(g_logpath, O_WRONLY | O_CREAT | O_APPEND, 0644);
     if (fd >= 0) { cit_write_all(fd, b, (size_t)n); close(fd); }
 }
+
+/* texts for people (message, short, result, warning): Italian, or English with --lang en; keys and states never change */
+static int g_en = 0;
+#define TR(it, en) (g_en ? (en) : (it))
+static const char* err_text(int e) { return g_en ? ci_error_text_en(e) : ci_error_text(e); }
+static const char* err_short(int e) { return g_en ? ci_error_short_en(e) : ci_error_short(e); }
 
 /* ---------------------------------------------------------------------------------------------- files */
 #define CIT_MAXFILE (32u * 1024u * 1024u)
@@ -344,6 +389,98 @@ static void cit_walk(const char* dir, const char* rel, int depth) {
     }
     closedir(d);
 }
+/* the number the iDrive uses for a car in its resource lists. 1341-1381: the F series in alphabetical order (every one
+   with a folder of its own checked in the lists of an F60, HMI 2111); the M and long versions from the bundle they
+   share there with their base car (F80 with F30, F87 with F22...) */
+static ci_u32 cit_car_number(const char* s) {
+    static const char row[][4] = {"F01", "F02", "F03", "F04", "F06", "F07", "F10", "F11", "F12", "F13", "F15", "F16", "F18", "F20",
+        "F21", "F22", "F23", "F25", "F26", "F30", "F31", "F32", "F33", "F34", "F35", "F36", "F45", "F46", "F47", "F48", "F49", "F54",
+        "F55", "F56", "F57", "F60", "F80", "F82", "F83", "F85", "F86"};
+    static const struct { char s[4]; ci_u32 n; } more[] = {{"G11", 2390}, {"G12", 2391}, {"F52", 2642}, {"G30", 2959}, {"G31", 2960},
+        {"G38", 2961}, {"F87", 3227}, {"G08", 3519}, {"G20", 3523}, {"G21", 3524}, {"G28", 3529}, {"G29", 3530}, {"G32", 3532},
+        {"G01", 3533}, {"G02", 3534}, {"F40", 3740}, {"F39", 3839}, {"F44", 3920}};
+    ci_u32 i;
+    for (i = 0; i < sizeof row / sizeof row[0]; ++i) if (cit_eq(s, row[i])) return 1341u + i;
+    for (i = 0; i < sizeof more / sizeof more[0]; ++i) if (cit_eq(s, more[i].s)) return more[i].n;
+    return 0;
+}
+static int cit_line_has(const char* l, const char* w) {          /* l starts with w */
+    while (*w) if (*l++ != *w++) return 0;
+    return 1;
+}
+static void cit_add_target(const char* rel) {
+    cit_target* t;
+    int i;
+    if (g_nt >= CIT_MAXT || strlen(rel) >= sizeof g_t[0].rel) return;
+    for (i = 0; i < g_nt; ++i) if (cit_eq(g_t[i].rel, rel)) return;
+    t = &g_t[g_nt++];
+    ci_memset(t, 0, sizeof *t);
+    cit_copy(t->rel, rel, sizeof t->rel);
+    cit_copy(t->key, rel, sizeof t->key);
+    for (i = 0; t->key[i]; ++i) if (t->key[i] == '/') t->key[i] = '_';
+}
+/* the pictures of the bundle of the car tile for the car number (dflt 0), or of the default bundle (dflt 1), in the
+   list of a brand; how many were added. Lines of the list: "resourcebundle {" and its "}" in the first column, its
+   parts indented by 2; a variantFlag with an operation other than Or is not understood and its bundle is left out */
+static int cit_from_list(const char* brand, ci_u32 number, int dflt) {
+    char p[400], line[330], png[4][260];
+    ci_u32 n = 0, i = 0;
+    ci_u8* b;
+    int np = 0, tile = 0, sec = 0, has_v = 0, has_n = 0, hit_v = 0, hit_n = 0, odd = 0, added = 0;
+    snprintf(p, sizeof p, "%s/%s/id6l/assetDB/resources.ptr", P_RO, brand);
+    b = cit_read(p, &n);
+    if (!b) return 0;
+    while (i < n && !added) {
+        ci_u32 k = 0;
+        const char* l = line;
+        int ind = 0;
+        while (i < n && b[i] != '\n') { if (k + 1 < sizeof line && b[i] != '\r') line[k++] = (char)b[i]; ++i; }
+        ++i;
+        line[k] = 0;
+        while (*l == ' ') { ++l; ++ind; }
+        if (ind == 0 && cit_line_has(l, "resourcebundle {")) {
+            np = 0; tile = sec = has_v = has_n = hit_v = hit_n = odd = 0;
+        } else if (ind == 0 && *l == '}') {
+            int take = dflt ? (!has_v && !hit_n) : (has_v && hit_v);
+            if (tile && !odd && take) {
+                int j;
+                for (j = 0; j < np; ++j) {
+                    char full[700];
+                    snprintf(full, sizeof full, "%s/%s", P_RO, png[j]);
+                    if (access(full, F_OK) == 0) { cit_add_target(png[j]); ++added; }
+                }
+            }
+        } else if (ind == 2) {
+            sec = 0;
+            if (cit_line_has(l, "variantFlag {")) { sec = 1; has_v = 1; }
+            else if (cit_line_has(l, "orNotVariantFlag {")) { sec = 2; has_n = 1; }
+            else if (cit_contains_ci(l, "variantflag")) odd = 1;
+        } else if (sec && cit_line_has(l, "operation: ")) {
+            if (!cit_line_has(l + 11, "TEVariantFlagOperation_Or")) odd = 1;
+        } else if (sec && cit_line_has(l, "value: ")) {
+            ci_u32 v = 0;
+            for (l += 7; *l >= '0' && *l <= '9'; ++l) v = v * 10 + (ci_u32)(*l - '0');
+            if (number && v == number) { if (sec == 1) hit_v = 1; else hit_n = 1; }
+        } else if (cit_line_has(l, "id: \"START_MAIN_PADS_MYV_SIMPLEBC_GRAPHIC\"")) {
+            tile = 1;
+        } else if (cit_line_has(l, "file: \"") && np < 4) {
+            ci_u32 m = 0;
+            for (l += 7; *l && *l != '"' && m + 1 < sizeof png[0]; ++l) png[np][m++] = *l;
+            png[np][m] = 0;
+            if (m > 4 && cit_eq(png[np] + m - 4, ".png")) ++np;
+        }
+    }
+    (void)has_n;
+    ci_free(b);
+    return added;
+}
+static const char* g_shared = "";                    /* brand of the list the pictures came from ("" by name) */
+static void cit_shared_targets(void) {
+    ci_u32 number = cit_car_number(g_series);
+    if (number && cit_from_list("bmwm", number, 0)) g_shared = "bmwm";
+    else if (number && cit_from_list("bmw", number, 0)) g_shared = "bmw";
+    else if (cit_from_list("bmw", number, 1)) g_shared = "bmw, default";
+}
 /* the bytes of the factory picture of a target, with where they came from; 0 if none is a valid PNG of its size */
 static int cit_factory(cit_target* t, const ci_u8* cur, ci_u32 cur_n) {
     char p[700];
@@ -381,6 +518,11 @@ static int scan_targets(void) {
     char p[700];
     g_nt = 0;
     cit_walk(P_RO, "", 0);
+    {   /* no picture of the iDrive 6 style with the name of this car: the one the iDrive shows instead */
+        int id6 = 0;
+        for (i = 0; i < g_nt; ++i) if (cit_contains_ci(g_t[i].rel, "/id6")) id6 = 1;
+        if (!id6) cit_shared_targets();
+    }
     for (i = 0; i < g_nt; ++i) {
         cit_target* t = &g_t[i];
         ci_u32 n = 0, w = 0, h = 0;
@@ -409,6 +551,7 @@ static void report_targets(void) {
     kv("series=%s", g_series);
     kv("series_from=%s", g_series_from);
     kv("targets=%d", g_nt);
+    if (g_shared[0]) kv("shared=%s", g_shared);
     for (i = 0; i < g_nt; ++i) {
         cit_target* t = &g_t[i];
         kv("t%d.rel=%s", i, t->rel);
@@ -552,6 +695,25 @@ static int close_system(void) {
     cit_mount("-ur");
     g_was_ro = -1;
     return !cit_writable();
+}
+
+/* ---------------------------------------------------------------------------------------------- busy (apply, restore) */
+/* /var/opt/carimageplus/busy holds the pid of the apply or restore running: a restart asked meanwhile is refused */
+static int g_busy = 0;
+static void busy_path(char* p, size_t n) { snprintf(p, n, "%s/busy", P_DATA); }
+static void busy_set(void) {
+    char p[400], b[24];
+    int n;
+    busy_path(p, sizeof p);
+    n = snprintf(b, sizeof b, "%d\n", getpid());
+    if (cit_write_file(p, (const ci_u8*)b, (ci_u32)n) == 0) g_busy = 1;
+}
+static void busy_clear(void) {
+    char p[400];
+    if (!g_busy) return;
+    busy_path(p, sizeof p);
+    unlink(p);
+    g_busy = 0;
 }
 
 /* ---------------------------------------------------------------------------------------------- probation */
@@ -712,10 +874,129 @@ static void make_thumbs(const char* outdir, const char* pngdir) {
     }
 }
 
+/* ---------------------------------------------------------------------------------------------- gallery */
+#define CIT_MAXG 48
+typedef struct { char rel[260]; char name[24]; } cit_gal;
+static cit_gal g_g[CIT_MAXG];
+static int g_ng = 0;
+static char g_brand[8] = "";                         /* first folder of the pictures of this car: mini, bmw, bmwm, j29 */
+/* "F56", "F56 BEV" from id6_f56bev_herographic.png; 0 if the name has no series */
+static int cit_gal_name(const char* file, char* out, size_t n) {
+    size_t i;
+    for (i = 0; file[i] && file[i + 1] && file[i + 2]; ++i) {
+        char c = cit_low(file[i]);
+        char before = i ? cit_low(file[i - 1]) : '_';
+        if ((c == 'f' || c == 'g' || c == 'i' || c == 'j') && !(before >= 'a' && before <= 'z')
+            && file[i + 1] >= '0' && file[i + 1] <= '9' && file[i + 2] >= '0' && file[i + 2] <= '9') {
+            size_t k = 0;
+            const char* q = file + i + 3;
+            out[k++] = (char)(c - 32); out[k++] = file[i + 1]; out[k++] = file[i + 2];
+            if ((*q >= 'a' && *q <= 'z') || (*q >= 'A' && *q <= 'Z')) out[k++] = ' ';
+            while (((*q >= 'a' && *q <= 'z') || (*q >= 'A' && *q <= 'Z')) && k + 1 < n) { char d = *q++; out[k++] = (char)(d >= 'a' ? d - 32 : d); }
+            out[k] = 0;
+            return 1;
+        }
+    }
+    return 0;
+}
+static int cit_before(const char* a, const char* b) {
+    while (*a && *a == *b) { ++a; ++b; }
+    return (unsigned char)*a < (unsigned char)*b;
+}
+static void cit_gal_walk(const char* dir, const char* rel, int depth) {
+    void* d;
+    void* e;
+    if (depth > 12) return;
+    d = opendir(dir);
+    if (!d) return;
+    while ((e = readdir(d)) != 0) {
+        const char* name = CIT_DNAME(e);
+        char full[600], r[600];
+        size_t ln;
+        if (!name || name[0] == '.') continue;
+        if (depth == 0 && !(cit_eq(name, g_brand) || (cit_starts(g_brand, "bmw") && cit_starts(name, "bmw")))) continue;
+        if (depth == 1 && !cit_starts(name, "id6")) continue;
+        if (depth == 2 && !cit_eq(name, "assetDB")) continue;
+        snprintf(full, sizeof full, "%s/%s", dir, name);
+        snprintf(r, sizeof r, "%s%s%s", rel, rel[0] ? "/" : "", name);
+        ln = strlen(name);
+        if (ln > 4 && cit_eq(name + ln - 4, ".png")) {
+            cit_gal g;
+            int k, own = 0;
+            if (!cit_contains_ci(r, "hero") || cit_contains_ci(name, "small") || cit_contains_ci(name, "phev") || cit_contains_ci(name, "cursored")) continue;
+            if (strlen(r) >= sizeof g.rel || !cit_gal_name(name, g.name, sizeof g.name)) continue;
+            for (k = 0; k < g_nt; ++k) if (cit_eq(g_t[k].rel, r)) own = 1;
+            if (own) continue;                               /* this car: "factory pictures back" */
+            cit_copy(g.rel, r, sizeof g.rel);
+            if (g_ng >= CIT_MAXG && !cit_before(g.name, g_g[g_ng - 1].name)) continue;
+            k = g_ng < CIT_MAXG ? g_ng++ : g_ng - 1;
+            while (k > 0 && cit_before(g.name, g_g[k - 1].name)) { g_g[k] = g_g[k - 1]; --k; }
+            g_g[k] = g;
+        } else if (!cit_contains_ci(name, ".")) {
+            cit_gal_walk(full, r, depth + 1);
+        }
+    }
+    closedir(d);
+}
+static int do_gallery(const char* dir) {
+    char p[700], th[700], ps[700], kf[700], key[40], stem[24];
+    int i, k, n = 0;
+    cit_mkdirs(dir);
+    snprintf(ps, sizeof ps, "%s/sel", dir);
+    cit_mkdirs(ps);
+    for (i = 0; g_nt && g_t[0].rel[i] && g_t[0].rel[i] != '/' && i < 7; ++i) { g_brand[i] = g_t[0].rel[i]; g_brand[i + 1] = 0; }
+    cit_gal_walk(P_RO, "", 0);
+    for (i = 0; i < g_ng; ++i) {
+        ci_u32 bn = 0;
+        ci_u8* b = 0;
+        ci_img im;
+        int same = 0;
+        /* the update repository's copy first: the file in use may have been changed by another program */
+        for (k = 0; k < 2 && !b; ++k) {
+            ci_u32 w, h; int dep, ct, il;
+            snprintf(p, sizeof p, "%s/%s", k == 0 ? P_REPO : P_RO, g_g[i].rel);
+            b = cit_read(p, &bn);
+            if (b && ci_png_info(b, bn, &w, &h, &dep, &ct, &il) != CI_OK) { ci_free(b); b = 0; }
+        }
+        if (!b) continue;
+        if (i && cit_eq(g_g[i].name, g_g[i - 1].name)) { ci_free(b); continue; }   /* the same car twice (two styles) */
+        snprintf(key, sizeof key, "%u %08x\n", bn, ci_crc(0, b, bn));
+        cit_copy(stem, g_g[i].name, sizeof stem);            /* "F56 BEV": F56_BEV.png */
+        for (k = 0; stem[k]; ++k) if (stem[k] == ' ') stem[k] = '_';
+        snprintf(th, sizeof th, "%s/%s.png", dir, stem);
+        snprintf(ps, sizeof ps, "%s/sel/%s.png", dir, stem);
+        snprintf(kf, sizeof kf, "%s/%s.key", dir, stem);
+        {
+            ci_u32 kn = 0;
+            ci_u8* old = cit_read(kf, &kn);
+            same = old && kn == strlen(key) && cit_memeq(old, (const ci_u8*)key, kn) && access(th, F_OK) == 0 && access(ps, F_OK) == 0;
+            if (old) ci_free(old);
+        }
+        if (!same) {
+            if (ci_png_decode(b, bn, &im) == CI_OK) {
+                same = ci_transparent(&im) && cit_thumb(&im, th, ps) == 0;
+                ci_free(im.px);
+                if (same) cit_write_file(kf, (const ci_u8*)key, (ci_u32)strlen(key));
+            }
+        }
+        ci_free(b);
+        if (!same) continue;                                 /* not usable as a source: left out */
+        kv("g%d.name=%s", n, g_g[i].name);
+        kv("g%d.path=%s", n, p);
+        ++n;
+    }
+    kv("gallery=%d", n);
+    kv("result=ok");
+    if (n) kv(TR("message=%d immagini di altre auto nella testata", "message=%d pictures of other cars in the head unit"), n);
+    else kv("message=%s", TR("nessuna immagine di altre auto nella testata", "no picture of other cars in the head unit"));
+    return 0;
+}
+
 /* ---------------------------------------------------------------------------------------------- commands */
 static int do_restore(int automatic) {
     int i, done = 0, fails = 0;
-    if (!open_system()) { kv("result=error"); kv("message=non riesco a rendere scrivibile la partizione di sistema (mount -uw)"); kv("short=sistema non scrivibile"); return 14; }
+    busy_set();
+    if (!open_system()) { kv("result=error"); kv(TR("message=non riesco a rendere scrivibile la partizione di sistema (mount -uw)", "message=the system partition cannot be made writable (mount -uw)")); kv(TR("short=sistema non scrivibile", "short=system not writable")); return 14; }
     for (i = 0; i < g_nt; ++i) {
         cit_target* t = &g_t[i];
         char p[700];
@@ -734,10 +1015,12 @@ static int do_restore(int automatic) {
     }
     kv("result=%s", fails ? "error" : "ok");
     kv("restored=%d", done);
-    kv("short=%s", fails ? "non tutte rimesse: vedi il log" : done ? "fatto: si vede dopo il riavvio" : "niente da rimettere");
-    kv("message=%s", fails ? "ripristino non riuscito per alcune immagini: vedi il log" :
-                     done ? (automatic ? "immagini di fabbrica rimesse in automatico (avvii brevi dopo il cambio)" : "immagini di fabbrica rimesse: riavvia la testata per vederle")
-                          : "le immagini sono gia' quelle di fabbrica");
+    if (fails) kv(TR("short=non tutte rimesse: vedi il log", "short=not all restored: see the log"));
+    else if (done) kv(TR("short=%d rimesse: si vedono al riavvio", "short=%d restored: show after restart"), done);
+    else kv(TR("short=niente da rimettere", "short=nothing to restore"));
+    kv("message=%s", fails ? TR("ripristino non riuscito per alcune immagini: vedi il log", "some pictures could not be put back: see the log") :
+                     done ? (automatic ? TR("immagini di fabbrica rimesse in automatico (avvii brevi dopo il cambio)", "factory pictures put back automatically (short starts after the change)") : TR("immagini di fabbrica rimesse: riavvia la testata per vederle", "factory pictures put back: restart the head unit to see them"))
+                          : TR("le immagini sono gia' quelle di fabbrica", "the pictures are the factory ones already"));
     return fails ? 16 : 0;
 }
 
@@ -756,13 +1039,13 @@ static int load_source(const char* src, cit_src* s, const char* key, const char*
     s->im.px = 0;
     if (!b) {
         kv("result=error");
-        kv("message=%snon riesco a leggere %s (al massimo 32 MB)", who, src);
-        kv("short=%sfile non leggibile", who);
+        kv(TR("message=%snon riesco a leggere %s (al massimo 32 MB)", "message=%scannot read %s (32 MB at most)"), who, src);
+        kv(TR("short=%sfile non leggibile", "short=%sfile not readable"), who);
         return 10;
     }
     r = ci_png_decode(b, n, &s->im);
     ci_free(b);
-    if (r) { kv("result=error"); kv("message=%s%s", who, ci_error_text(r)); kv("short=%s%s", who, ci_error_short(r)); s->im.px = 0; return 11; }
+    if (r) { kv("result=error"); kv("message=%s%s", who, err_text(r)); kv("short=%s%s", who, err_short(r)); s->im.px = 0; return 11; }
     s->transparent = ci_transparent(&s->im);
     s->has_box = ci_bbox(&s->im, CI_SOLID, &s->box);
     kv("%s.size=%ux%u", key, s->im.w, s->im.h);
@@ -801,34 +1084,34 @@ static int do_prepare(const char* dir, const char* mode) {
         ci_u32 pn = 0;
         const char* how;
         out.px = 0;
-        if (!t->factory) { kv("t%u.result=nessuna immagine di fabbrica: saltata", i); continue; }
+        if (!t->factory) { kv(TR("t%u.result=nessuna immagine di fabbrica: saltata", "t%u.result=no factory picture: skipped"), i); continue; }
         if (two) { kv("t%u.source=piccola", i); used2 = 1; }
         if (cit_eq(mode, "auto") && sw == t->w && sh == t->h && !transparent) {
             /* the right size but no transparent background: the tile would show a box instead of the car. Only
                --mode exact puts it in as it is */
-            kv("t%u.result=%s", i, ci_error_text(CI_E_OPAQUE));
+            kv("t%u.result=%s", i, err_text(CI_E_OPAQUE));
             if (!first_err) first_err = CI_E_OPAQUE;
             continue;
         }
         if ((cit_eq(mode, "exact") || (cit_eq(mode, "auto") && S->has_box && cit_same_place(&S->box, &t->car))) && sw == t->w && sh == t->h) {
             how = "esatta";
             out.w = sw; out.h = sh; out.px = (ci_u8*)ci_malloc(sw * sh * 4);
-            if (!out.px) { kv("t%u.result=%s", i, ci_error_text(CI_E_MEMORY)); if (!first_err) first_err = CI_E_MEMORY; continue; }
+            if (!out.px) { kv("t%u.result=%s", i, err_text(CI_E_MEMORY)); if (!first_err) first_err = CI_E_MEMORY; continue; }
             ci_memcpy(out.px, im.px, sw * sh * 4);
         } else if (cit_eq(mode, "exact")) {
-            kv("t%u.result=misure diverse: servono %ux%u (l'immagine e' %ux%u)", i, t->w, t->h, sw, sh);
+            kv(TR("t%u.result=misure diverse: servono %ux%u (l'immagine e' %ux%u)", "t%u.result=wrong size: %ux%u needed (the picture is %ux%u)"), i, t->w, t->h, sw, sh);
             if (!first_err) first_err = -1;
             continue;
         } else {
             how = "adattata";
             r = ci_fit(&im, &t->car, t->w, t->h, &out);
-            if (r) { kv("t%u.result=%s", i, ci_error_text(r)); if (!first_err) first_err = r; continue; }
+            if (r) { kv("t%u.result=%s", i, err_text(r)); if (!first_err) first_err = r; continue; }
         }
         r = ci_png_encode(&out, &png, &pn);
         ci_free(out.px);
-        if (r) { kv("t%u.result=%s", i, ci_error_text(r)); if (!first_err) first_err = r; continue; }
+        if (r) { kv("t%u.result=%s", i, err_text(r)); if (!first_err) first_err = r; continue; }
         snprintf(p, sizeof p, "%s/t%u.png", dir, i);
-        if (cit_write_file(p, png, pn) != 0) { ci_free(png); kv("t%u.result=scrittura in %s non riuscita", i, dir); continue; }
+        if (cit_write_file(p, png, pn) != 0) { ci_free(png); kv(TR("t%u.result=scrittura in %s non riuscita", "t%u.result=cannot write in %s"), i, dir); continue; }
         kv("t%u.result=ok", i);
         kv("t%u.mode=%s", i, how);
         kv("t%u.bytes=%u", i, pn);
@@ -842,10 +1125,12 @@ static int do_prepare(const char* dir, const char* mode) {
     if (g_src2.im.px) {
         ci_free(g_src2.im.px);
         g_src2.im.px = 0;
-        if (!used2) kv("warning=nessuna immagine piccola in questa auto: il PNG piccolo non e' stato usato");
+        if (!used2) kv(TR("warning=nessuna immagine piccola in questa auto: il PNG piccolo non e' stato usato", "warning=this car has no small picture: the small PNG was not used"));
     }
-    snprintf(p, sizeof p, "%s/prepared.txt", dir);
-    cit_write_file(p, (const ci_u8*)manifest, (ci_u32)mn);
+    if (ok) {                                    /* nothing prepared: no prepared.txt and no preview for apply/plugin */
+        snprintf(p, sizeof p, "%s/prepared.txt", dir);
+        cit_write_file(p, (const ci_u8*)manifest, (ci_u32)mn);
+    }
     /* the preview card for the iDrive page: the big and the small picture of the iDrive 6 tile (not the plug-in hybrid
        copies), every car cut out of its picture, standing on the same floor line on a light ring as in the circle of the
        home of the iDrive, with a soft light behind it and its shadow. The card is transparent: no box, the page shows
@@ -856,7 +1141,7 @@ static int do_prepare(const char* dir, const char* mode) {
         int pass;
         const int floor_y = 204;                 /* ring and shadow end at about 245: the last 25 rows stay empty */
         pv.w = 1040; pv.h = 270;
-        pv.px = (ci_u8*)ci_malloc(pv.w * pv.h * 4);
+        pv.px = ok ? (ci_u8*)ci_malloc(pv.w * pv.h * 4) : 0;
         if (pv.px) {
             ci_memset(pv.px, 0, pv.w * pv.h * 4);
             /* first the big picture of the iDrive 6 style, then the small one, then anything else */
@@ -916,15 +1201,15 @@ static int do_prepare(const char* dir, const char* mode) {
     kv("prepared=%d", ok);
     if (!ok) {
         kv("result=error");
-        kv("message=nessuna immagine preparata");
-        kv("short=%s", first_err == -1 ? "misure diverse" : ci_error_short(first_err));
+        kv(TR("message=nessuna immagine preparata", "message=no picture prepared"));
+        kv("short=%s", first_err == -1 ? TR("misure diverse", "wrong size") : err_short(first_err));
         return 11;
     }
     kv("result=ok");
-    kv("message=%d immagini pronte", ok);
-    if (!fitted) kv("short=%d pronte, tenute come sono", ok);
-    else if (!exact) kv("short=%d pronte, adattate all'auto", ok);
-    else kv("short=%d pronte, alcune adattate all'auto", ok);
+    kv(TR("message=%d immagini pronte", "message=%d pictures ready"), ok);
+    if (!fitted) kv(TR("short=%d pronte, tenute come sono", "short=%d ready, kept as they are"), ok);
+    else if (!exact) kv(TR("short=%d pronte, adattate all'auto", "short=%d ready, fitted to the car"), ok);
+    else kv(TR("short=%d pronte, alcune adattate all'auto", "short=%d ready, some fitted"), ok);
     return 0;
 }
 
@@ -939,7 +1224,7 @@ static int do_apply(const char* dir) {
     int nd = 0;
     snprintf(p, sizeof p, "%s/prepared.txt", dir);
     m = cit_read(p, &mn);
-    if (!m || !mn) { kv("result=error"); kv("message=nessuna immagine preparata in %s", dir); kv("short=niente da installare"); if (m) ci_free(m); return 18; }
+    if (!m || !mn) { kv("result=error"); kv(TR("message=nessuna immagine preparata in %s", "message=no picture prepared in %s"), dir); kv(TR("short=niente da installare", "short=nothing to install")); if (m) ci_free(m); return 18; }
     /* every prepared file is read and checked against the manifest before anything is touched */
     while (i < mn && nd < CIT_MAXT) {
         ci_u32 s = i, e, len = 0, crc = 0;
@@ -968,11 +1253,11 @@ static int do_apply(const char* dir) {
             cit_copy(rel, q, sizeof rel);
         }
         for (t = 0; t < g_nt; ++t) if (cit_eq(g_t[t].rel, rel)) { f = 1; break; }
-        if (!f) { kv("result=error"); kv("message=l'immagine preparata per %s non corrisponde a questa auto", rel); kv("short=preparazione non valida"); ci_free(m); return 12; }
+        if (!f) { kv("result=error"); kv(TR("message=l'immagine preparata per %s non corrisponde a questa auto", "message=the picture prepared for %s is not of this car"), rel); kv(TR("short=preparazione non valida", "short=preparation not valid")); ci_free(m); return 12; }
         snprintf(p, sizeof p, "%s/%s", dir, name);
         data[nd] = cit_read(p, &dn[nd]);
         if (!data[nd] || dn[nd] != len || ci_crc(0, data[nd], dn[nd]) != crc) {
-            kv("result=error"); kv("message=%s cambiato o rovinato dopo la preparazione", name); kv("short=preparazione non valida");
+            kv("result=error"); kv(TR("message=%s cambiato o rovinato dopo la preparazione", "message=%s changed or damaged after the preparation"), name); kv(TR("short=preparazione non valida", "short=preparation not valid"));
             ci_free(m);
             for (k = 0; k <= nd; ++k) if (data[k]) ci_free(data[k]);
             return 11;
@@ -981,7 +1266,7 @@ static int do_apply(const char* dir) {
             ci_img im;
             if (ci_png_decode(data[nd], dn[nd], &im) != CI_OK || im.w != g_t[t].w || im.h != g_t[t].h) {
                 if (im.px) ci_free(im.px);
-                kv("result=error"); kv("message=%s non e' un PNG valido delle misure giuste", name); kv("short=preparazione non valida");
+                kv("result=error"); kv(TR("message=%s non e' un PNG valido delle misure giuste", "message=%s is not a valid PNG of the right size"), name); kv(TR("short=preparazione non valida", "short=preparation not valid"));
                 ci_free(m);
                 for (k = 0; k <= nd; ++k) if (data[k]) ci_free(data[k]);
                 return 11;
@@ -998,14 +1283,15 @@ static int do_apply(const char* dir) {
         cit_target* t = &g_t[which[k]];
         snprintf(p, sizeof p, "%s/%s", P_FACTORY, t->key);
         if (access(p, F_OK) != 0 && (cit_write_file(p, t->factory, t->factory_n) != 0 || !cit_same_file(p, t->factory, t->factory_n))) {
-            kv("result=error"); kv("message=copia di sicurezza dell'immagine di fabbrica non riuscita: non cambio niente"); kv("short=copia di sicurezza non riuscita");
+            kv("result=error"); kv(TR("message=copia di sicurezza dell'immagine di fabbrica non riuscita: non cambio niente", "message=the safety copy of the factory picture failed: nothing changed")); kv(TR("short=copia di sicurezza non riuscita", "short=safety copy failed"));
             for (k = 0; k < nd; ++k) ci_free(data[k]);
             return 13;
         }
     }
     probation_write(0, 0);
+    busy_set();
     if (!open_system()) {
-        kv("result=error"); kv("message=non riesco a rendere scrivibile la partizione di sistema (mount -uw): non cambio niente"); kv("short=sistema non scrivibile");
+        kv("result=error"); kv(TR("message=non riesco a rendere scrivibile la partizione di sistema (mount -uw): non cambio niente", "message=the system partition cannot be made writable (mount -uw): nothing changed")); kv(TR("short=sistema non scrivibile", "short=system not writable"));
         for (k = 0; k < nd; ++k) ci_free(data[k]);
         return 14;
     }
@@ -1026,14 +1312,145 @@ static int do_apply(const char* dir) {
     for (k = 0; k < nd; ++k) ci_free(data[k]);
     if (!close_system()) lg("system partition left writable (a restart fixes it)");
     kv("installed=%d", done);
-    if (fails) { kv("result=error"); kv("message=%d immagini non scritte: vedi il log (le altre sono cambiate)", fails); kv("short=non tutte scritte: vedi il log"); return 15; }
+    if (fails) { kv("result=error"); kv(TR("message=%d immagini non scritte: vedi il log (le altre sono cambiate)", "message=%d pictures not written: see the log (the others are changed)"), fails); kv(TR("short=non tutte scritte: vedi il log", "short=not all written: see the log")); return 15; }
     kv("result=ok");
-    kv("message=%d immagini cambiate: riavvia la testata per vederle (tasto power 30 s)", done);
-    kv("short=fatto: si vede dopo il riavvio");
+    kv(TR("message=%d immagini cambiate: riavvia la testata per vederle", "message=%d pictures changed: restart the head unit to see them"), done);
+    kv(TR("short=%d cambiate: si vedono al riavvio", "short=%d changed: show after restart"), done);
+    return 0;
+}
+
+/* ---------------------------------------------------------------------------------------------- reboot */
+static const char* const k_reset_tools[2] = {"/opt/car/bin/OnOffDSICommander", "/opt/core/bin/OnOffDSICommander"};
+/* the whole small file (at most n-1 bytes) into b, 0-terminated; 0 if it cannot be opened */
+static int cit_read_small(const char* path, char* b, int n) {
+    int fd = open(path, O_RDONLY), tot = 0;
+    if (fd < 0) return 0;
+    while (tot < n - 1) {
+        ssize_t r = read(fd, b + tot, (size_t)(n - 1 - tot));
+        if (r <= 0) break;
+        tot += (int)r;
+    }
+    close(fd);
+    b[tot] = 0;
+    return 1;
+}
+static int cit_number(const char* s) {
+    int v = 0;
+    while (*s >= '0' && *s <= '9' && v < 100000000) v = v * 10 + (*s++ - '0');
+    return v;
+}
+/* a software update owns the unit: SwdlMaster or SwdlSlave running (as NBT-AAD checks it) */
+static int swdl_running(void) {
+    char d[340];
+    void* dir;
+    void* e;
+    int found = 0;
+    snprintf(d, sizeof d, "%s/proc", g_root);
+    dir = opendir(d);
+    if (!dir) { lg("reboot: %s not readable, update check skipped", d); return 0; }
+    while (!found && (e = readdir(dir)) != 0) {
+        const char* n = CIT_DNAME(e);
+        char p[640], exe[256];
+        if (!n || n[0] < '1' || n[0] > '9') continue;
+        snprintf(p, sizeof p, "%s/%s/exefile", d, n);
+        if (!cit_read_small(p, exe, sizeof exe)) continue;
+        if (cit_contains_ci(exe, "SwdlMaster") || cit_contains_ci(exe, "SwdlSlave")) { lg("reboot: software update running (%s, pid %s)", exe, n); found = 1; }
+    }
+    closedir(dir);
+    return found;
+}
+static int do_reboot(void) {
+    char p[400], tool[400] = "", b[32];
+    char a0[400], a1[] = "appreset";
+    char* argv[3];
+    char mark[360];
+    int i, r, fd, pending = 0, healthy = 0, prob;
+    /* 1. a change of the pictures running (its pid alive) */
+    busy_path(p, sizeof p);
+    if (cit_read_small(p, b, sizeof b)) {
+        int pid = cit_number(b);
+        char q[360];
+        snprintf(q, sizeof q, "%s/proc/%d", g_root, pid);
+        if (pid > 0 && pid != getpid() && access(q, F_OK) == 0) {
+            lg("reboot refused: apply/restore running (pid %d)", pid);
+            kv("result=error");
+            kv(TR("message=le immagini si stanno cambiando: riavvia quando ha finito", "message=the pictures are being changed: restart when it has finished"));
+            kv(TR("short=aspetta: cambio immagini in corso", "short=wait: pictures being changed"));
+            return 21;
+        }
+    }
+    /* 2. a software update */
+    if (swdl_running()) {
+        kv("result=error");
+        kv(TR("message=c'e' un aggiornamento software in corso: niente riavvio", "message=a software update is running: no restart"));
+        kv(TR("short=aggiornamento software in corso", "short=software update running"));
+        return 22;
+    }
+    /* 3. the unit's own command */
+    for (i = 0; i < 2 && !tool[0]; ++i) {
+        snprintf(p, sizeof p, "%s%s", g_root, k_reset_tools[i]);
+        if (access(p, X_OK) == 0) cit_copy(tool, p, sizeof tool);
+    }
+    if (!tool[0]) {
+        lg("reboot: no OnOffDSICommander in /opt/car/bin or /opt/core/bin");
+        kv("result=error");
+        kv(TR("message=OnOffDSICommander non trovato in /opt/car/bin ne' in /opt/core/bin: niente riavvio", "message=OnOffDSICommander not found in /opt/car/bin or /opt/core/bin: no restart"));
+        kv(TR("short=comando di riavvio non trovato", "short=restart command not found"));
+        return 23;
+    }
+    /* 4. this start of the HMI ends on purpose: not a short start for the probation */
+    prob = probation_read(&pending, &healthy);
+    if (prob && pending > 0) {
+        probation_write(pending - 1, healthy);
+        lg("reboot: probation short starts %d -> %d (restart on purpose)", pending, pending - 1);
+    }
+    /* 5. its output into reboot-out.txt (then into the log): fd 1 and 2 closed and opened again on the file (open gives
+          the lowest free number; fd 0 stays open), so the command started inherits them */
+    cit_copy(a0, tool, sizeof a0);
+    argv[0] = a0; argv[1] = a1; argv[2] = 0;
+    snprintf(p, sizeof p, "%s/reboot-out.txt", P_DATA);
+    close(1);
+    fd = open(p, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd >= 0 && fd != 1) close(fd);
+    close(2);
+    fd = open(p, O_WRONLY | O_APPEND);
+    if (fd >= 0 && fd != 2) close(fd);
+    lg("reboot: %s appreset, filesystems synced first", tool);
+    snprintf(mark, sizeof mark, "%s/tmp/carimageplus-reset", g_root);
+    if (cit_write_file(mark, (const ci_u8*)"1\n", 2) == 0) kv("marker=%s", mark);
+    sync();
+    r = spawnv(P_WAIT, tool, argv);
+    lg("reboot: %s appreset -> %d", tool, r);
+    {
+        ci_u32 n = 0, s0 = 0, k;
+        ci_u8* out = cit_read(p, &n);
+        int lines = 0;
+        for (k = 0; out && k <= n && lines < 40; ++k) {
+            if (k == n || out[k] == '\n') {
+                if (k > s0) { char ln[300]; ci_u32 m = k - s0 < sizeof ln - 1 ? k - s0 : (ci_u32)sizeof ln - 1; ci_memcpy(ln, out + s0, m); ln[m] = 0; lg("OnOffDSICommander: %s", ln); ++lines; }
+                s0 = k + 1;
+            }
+        }
+        if (out) ci_free(out);
+    }
+    if (r != 0) {
+        unlink(mark);
+        if (prob && pending > 0) probation_write(pending, healthy);       /* no restart: the count as it was */
+        kv("result=error");
+        kv("rc=%d", r);
+        kv(TR("message=OnOffDSICommander appreset ha risposto %d: la testata non si riavvia, vedi il log", "message=OnOffDSICommander appreset answered %d: no restart, see the log"), r);
+        kv(TR("short=riavvio non partito: vedi il log", "short=not restarted: see the log"));
+        return 24;
+    }
+    kv("result=ok");
+    kv("rc=0");
+    kv(TR("message=riavvio della testata chiesto: lo schermo si spegne e la testata riparte da sola", "message=restart asked: the iDrive turns off and starts again by itself"));
+    kv(TR("short=riavvio in corso...", "short=restarting..."));
     return 0;
 }
 
 static int fine(int r) {
+    busy_clear();
     kv("exit=%d", r);
     kv("done=1");
     if (g_out >= 0) close(g_out);
@@ -1050,6 +1467,7 @@ static int parse_args(int argc, char** argv, const char** a1, const char** a2, c
         else if (cit_eq(argv[i], "--mode") && i + 1 < argc) *mode = argv[++i];
         else if (cit_eq(argv[i], "--out") && i + 1 < argc) *out = argv[++i];
         else if (cit_eq(argv[i], "--thumbs") && i + 1 < argc) g_thumbs = argv[++i];
+        else if (cit_eq(argv[i], "--lang") && i + 1 < argc) g_en = cit_eq(argv[++i], "en");
         else if (cit_eq(argv[i], "--pngdir") && i + 1 < argc) g_pngdir = argv[++i];
         else if (cit_eq(argv[i], "--small") && i + 1 < argc) g_small = argv[++i];
         else if (cit_eq(argv[i], "--root") && i + 1 < argc) cit_copy(g_root, argv[++i], sizeof g_root);
@@ -1080,6 +1498,11 @@ int main(int argc, char** argv) {
     kv("command=%s", cmd);
     lg("carimage-tool %s %s %s %s", CIT_VERSION, cmd, a1 ? a1 : "", a2 ? a2 : "");
 
+    if (cit_eq(cmd, "reboot")) {
+        r = do_reboot();
+        lg("end reboot: %d", r);
+        return fine(r);
+    }
     if (cit_eq(cmd, "healthy")) {
         int pending, healthy;
         if (probation_read(&pending, &healthy)) {
@@ -1106,18 +1529,31 @@ int main(int argc, char** argv) {
         lg("probation: 3 short starts in a row, factory pictures back");
     }
     if (cit_eq(cmd, "prepare")) {
-        if (!a1 || !a2) { kv("result=error"); kv("message=comando sconosciuto"); return fine(2); }
+        if (!a1 || !a2) { kv("result=error"); kv(TR("message=comando sconosciuto", "message=unknown command")); return fine(2); }
+        {   /* what an earlier prepare left in DIR goes first: a refused source never leaves the pictures of another
+               PNG ready for apply (emulator, request 2026-12-17_0930: b-opaca installed the pictures of a-mia) */
+            char q[700];
+            int k;
+            snprintf(q, sizeof q, "%s/prepared.txt", a2);
+            unlink(q);
+            snprintf(q, sizeof q, "%s/preview.png", a2);
+            unlink(q);
+            for (k = 0; k < 64; ++k) {
+                snprintf(q, sizeof q, "%s/t%d.png", a2, k);
+                unlink(q);
+            }
+        }
         r = load_source(a1, &g_src, "src", "");
         if (r) { lg("source refused: %d", r); return fine(r); }
         if (g_small) {
-            r = load_source(g_small, &g_src2, "src2", "piccola: ");
+            r = load_source(g_small, &g_src2, "src2", TR("piccola: ", "small one: "));
             if (r) { ci_free(g_src.im.px); g_src.im.px = 0; lg("small source refused: %d", r); return fine(r); }
         }
     }
     if (!g_series[0] && !cit_series_from_ini(P_INI1) && !cit_series_from_ini(P_INI2)) {
         kv("result=error");
-        kv("message=telaio dell'auto non trovato in carplay.ini (riga Model=)");
-        kv("short=auto non riconosciuta");
+        kv(TR("message=telaio dell'auto non trovato in carplay.ini (riga Model=)", "message=model of the car not found in carplay.ini (line Model=)"));
+        kv(TR("short=auto non riconosciuta", "short=car not recognised"));
         lg("series not found");
         return fine(12);
     }
@@ -1126,13 +1562,15 @@ int main(int argc, char** argv) {
     lg("series %s (%s), %d pictures", g_series, g_series_from, g_nt);
     if (g_nt == 0) {
         kv("result=error");
-        kv("message=nessuna immagine dell'auto %s trovata nell'HMI", g_series);
-        kv("short=immagini dell'auto non trovate");
+        kv(TR("message=nessuna immagine dell'auto %s trovata nell'HMI", "message=no picture of the car %s found in the HMI"), g_series);
+        kv(TR("short=immagini dell'auto non trovate", "short=pictures of the car not found"));
         return fine(12);
     }
     if (cit_eq(cmd, "scan")) {
         if (g_thumbs) make_thumbs(g_thumbs, g_pngdir);
         kv("result=ok");
+    } else if (cit_eq(cmd, "gallery") && a1) {
+        r = do_gallery(a1);
     } else if (cit_eq(cmd, "started")) {
         r = do_restore(1);
         r = r ? r : 20;
@@ -1144,7 +1582,7 @@ int main(int argc, char** argv) {
         r = do_restore(0);
     } else {
         kv("result=error");
-        kv("message=comando sconosciuto");
+        kv(TR("message=comando sconosciuto", "message=unknown command"));
         r = 2;
     }
     lg("end %s: %d", cmd, r);

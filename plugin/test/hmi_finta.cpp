@@ -29,7 +29,7 @@ static void* g_vtFinto[40];
 static u32 g_popupEvento = 0, g_popupAperto = 0, g_popupAperture = 0, g_popupChiusure = 0;
 static int g_bool[kMaxModelli];                               // raBoolModel: -1 never set, 0 / 1
 struct Azione { u32 id; bmw::DelegatoAzione d; };
-static Azione g_azioni[32];
+static Azione g_azioni[64];
 static u32 g_nAzioni = 0;
 static bmw::PluginApp* g_app = 0;                            // the app made by create
 
@@ -83,7 +83,7 @@ void PluginApp::updateModel(u32 m, const Image& im) {
 }
 void PluginApp::updateModel(u32 m, const ImageID& im) { u32 id; memcpy(&id, &im, 4); if (m < kMaxModelli) g_immagine[m] = id; }
 void PluginApp::updateModel(u32 m, bool v) { if (m < kMaxModelli) g_bool[m] = v ? 1 : 0; }
-void PluginApp::addHandler(u32 id, const DelegatoAzione& d) { if (g_nAzioni < 32) { g_azioni[g_nAzioni].id = id; g_azioni[g_nAzioni].d = d; ++g_nAzioni; } }
+void PluginApp::addHandler(u32 id, const DelegatoAzione& d) { if (g_nAzioni < 64) { g_azioni[g_nAzioni].id = id; g_azioni[g_nAzioni].d = d; ++g_nAzioni; } }
 // popupEvent: open; with Parcel(false): close (as HmiMain3D CPopupEvent::perform)
 void PluginApp::triggerEvent(u32 e) { g_popupEvento = e; g_popupAperto = 1; ++g_popupAperture; }
 void PluginApp::triggerEvent(u32 e, const Parcel& p) {

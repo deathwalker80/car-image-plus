@@ -300,13 +300,22 @@ newlog = open(logp).read().splitlines()[n0:]
 check("too big: short text, refused before the search", rc == 11 and rep.get("short") == "troppo grande (max 4096 px)" and not any("series" in l for l in newlog), (rep, newlog))
 rc, rep = tool(root5, "prepare", OWN_BIG, w5)
 rc, rep = tool(root5, "apply", w5)
-check("apply with 5 targets: short text", rc == 0 and rep.get("installed") == "5" and rep.get("short") == "fatto: si vede dopo il riavvio", rep)
+check("apply with 5 targets: short text", rc == 0 and rep.get("installed") == "5" and rep.get("short") == "5 cambiate: si vedono al riavvio", rep)
 check("probation file written whole", open(os.path.join(root5, "var/opt/carimageplus/probation")).read() == "0 0\n")
 check("no probe file left", not os.path.exists(os.path.join(root5, "opt/hmi/ID5/data/ro/.cip-probe")))
 rc, rep = tool(root5, "restore")
-check("restore: short text", rc == 0 and rep.get("restored") == "5" and rep.get("short") == "fatto: si vede dopo il riavvio", rep)
+check("restore: short text", rc == 0 and rep.get("restored") == "5" and rep.get("short") == "5 rimesse: si vedono al riavvio", rep)
 rc, rep = tool(root5, "restore")
 check("restore again: short text", rc == 0 and rep.get("short") == "niente da rimettere", rep)
+# a refused PNG after a good one: nothing of the good one is left for apply (emulator 2026-12-17: b-opaca installed a-mia)
+rc, rep = tool(root5, "prepare", OWN_BIG, w5)
+ok_first = rc == 0 and os.path.exists(os.path.join(w5, "prepared.txt"))
+for refused in (op5, broken):
+    rc, rep = tool(root5, "prepare", refused, w5)
+    left = [f for f in os.listdir(w5) if f == "prepared.txt" or f == "preview.png" or (f.startswith("t") and f.endswith(".png"))]
+    check("refused after good (%s): nothing left in work" % os.path.basename(refused), ok_first and rc == 11 and not left, left)
+    rc, rep = tool(root5, "apply", w5)
+    check("refused after good (%s): apply installs nothing" % os.path.basename(refused), rc != 0 and rep.get("installed") in (None, "0"), rep)
 os.unlink(os.path.join(root5, "var/opt/conn/carplay/carplay.ini"))
 rc, rep = tool(root5, "scan")
 check("no carplay.ini: short text", rc == 12 and rep.get("short") == "auto non riconosciuta", rep)
@@ -355,6 +364,131 @@ open(bad, "wb").write(b(OWN_BIG)[:3000])
 rc, rep = tool(root7, "prepare", src, os.path.join(root7, "w8"), "--small", bad)
 check("two PNG: a broken second PNG refused at once, said which one", rc == 11 and rep.get("short", "").startswith("piccola: ") and "series" not in rep, rep)
 shutil.rmtree(root7)
+
+# ---- reboot: OnOffDSICommander appreset of the unit, refused while apply/restore or a software update runs
+root8 = mini_root()
+D8 = os.path.join(root8, "var/opt/carimageplus")
+LOG8 = os.path.join(D8, "carimage.log")
+OUT8 = os.path.join(D8, "reboot-out.txt")
+rc, rep = tool(root8, "reboot")
+check("reboot: no OnOffDSICommander, refused", rc == 23 and rep.get("result") == "error" and rep.get("short") == "comando di riavvio non trovato", rep)
+core = os.path.join(root8, "opt/core/bin/OnOffDSICommander")
+os.makedirs(os.path.dirname(core))
+open(core, "w").write("#!/bin/sh\n")
+os.chmod(core, 0o755)
+open(os.path.join(D8, "probation"), "w").write("2 1\n")
+rc, rep = tool(root8, "reboot")
+check("reboot: the one of /opt/core/bin when /opt/car/bin has none", rc == 0 and rep.get("result") == "ok" and rep.get("short") == "riavvio in corso..." and rep.get("done") == "1", rep)
+check("reboot: command and its output in the log", "fake " + core + " appreset" in open(OUT8).read() and ("OnOffDSICommander: fake " + core + " appreset") in open(LOG8).read(), open(OUT8).read())
+check("reboot: this start does not count as short for the probation", open(os.path.join(D8, "probation")).read().strip() == "1 1")
+car = os.path.join(root8, "opt/car/bin/OnOffDSICommander")
+os.makedirs(os.path.dirname(car))
+open(car, "w").write("#!/bin/sh\n")
+os.chmod(car, 0o755)
+ENV["CIT_TEST_RESET_RC"] = "3"
+rc, rep = tool(root8, "reboot")
+del ENV["CIT_TEST_RESET_RC"]
+check("reboot: /opt/car/bin first; an answer other than 0 is an error", rc == 24 and rep.get("rc") == "3" and rep.get("short") == "riavvio non partito: vedi il log" and "fake " + car in open(OUT8).read(), rep)
+check("reboot: not restarted, the probation count as it was", open(os.path.join(D8, "probation")).read().strip() == "1 1")
+os.makedirs(os.path.join(root8, "proc/4242"))
+open(os.path.join(D8, "busy"), "w").write("4242\n")
+rc, rep = tool(root8, "reboot")
+check("reboot: refused while apply/restore runs (its pid alive)", rc == 21 and rep.get("short") == "aspetta: cambio immagini in corso", rep)
+open(os.path.join(D8, "busy"), "w").write("4243\n")
+rc, rep = tool(root8, "reboot")
+check("reboot: a busy file of a pid no more alive does not block", rc == 0 and rep.get("result") == "ok", rep)
+os.makedirs(os.path.join(root8, "proc/77"))
+open(os.path.join(root8, "proc/77/exefile"), "w").write("/opt/sys/bin/SwdlMaster")
+rc, rep = tool(root8, "reboot")
+check("reboot: refused during a software update", rc == 22 and rep.get("short") == "aggiornamento software in corso", rep)
+shutil.rmtree(os.path.join(root8, "proc/77"))
+os.remove(os.path.join(D8, "busy"))
+w8 = os.path.join(root8, "w8")
+rc, rep = tool(root8, "prepare", OWN_BIG, w8)
+rc, rep = tool(root8, "apply", w8)
+check("busy file gone after apply", rc == 0 and not os.path.exists(os.path.join(D8, "busy")), rep)
+rc, rep = tool(root8, "restore")
+check("busy file gone after restore", rc == 0 and not os.path.exists(os.path.join(D8, "busy")), rep)
+check("reboot: no sanitizer report", "runtime error" not in open(OUT8).read() and "AddressSanitizer" not in open(OUT8).read())
+shutil.rmtree(root8)
+
+# ---- reboot: the marker the Windows program looks for (appreset empties /tmp), taken away when nothing restarts
+root9 = mini_root()
+os.makedirs(os.path.join(root9, "opt/car/bin"))
+os.makedirs(os.path.join(root9, "tmp"))
+cmd9 = os.path.join(root9, "opt/car/bin/OnOffDSICommander")
+open(cmd9, "w").write("#!/bin/sh\n")
+os.chmod(cmd9, 0o755)
+rc, rep = tool(root9, "reboot", "--lang", "en")
+check("reboot: marker in /tmp, reported; English texts", rc == 0 and rep.get("short") == "restarting..." and os.path.exists(rep.get("marker", "-")), rep)
+ENV["CIT_TEST_RESET_RC"] = "1"
+rc, rep = tool(root9, "reboot", "--lang", "en")
+del ENV["CIT_TEST_RESET_RC"]
+check("reboot refused by the unit: marker gone, English texts", rc == 24 and rep.get("short") == "not restarted: see the log" and not os.path.exists(rep.get("marker", "-")), rep)
+rc, rep = tool(root9, "restore", "--lang", "en")
+check("English: restore with nothing to do", rep.get("short") == "nothing to restore" and rep.get("message") == "the pictures are the factory ones already", rep)
+
+# ---- gallery: the pictures of the other cars of the brand, without this car; one of them prepared and installed
+gdir = os.path.join(root9, "gal")
+rc, rep = tool(root9, "gallery", gdir, "--lang", "en")
+check("gallery on an F60: the F54 only", rc == 0 and rep.get("gallery") == "1" and rep.get("g0.name") == "F54" and "/repository/istep/" in rep.get("g0.path", ""), rep)
+check("gallery: thumbnail and the one with the mark", all(Image.open(os.path.join(gdir, f)).size == (63, 54) for f in ("F54.png", "sel/F54.png")))
+rc, rep2 = tool(root9, "prepare", rep["g0.path"], os.path.join(root9, "w"), "--lang", "en")
+check("gallery: its picture prepared like any PNG", rc == 0 and rep2.get("prepared") == "4" and rep2.get("short", "").startswith("4 ready"), rep2)
+rc, rep2 = tool(root9, "apply", os.path.join(root9, "w"), "--lang", "en")
+check("gallery: installed, English text", rc == 0 and rep2.get("short") == "4 changed: show after restart", rep2)
+rc, rep3 = tool(root9, "gallery", gdir)
+check("gallery again after the change: the same", rep3.get("gallery") == "1" and "SANITIZER" not in rep3, rep3)
+shutil.rmtree(root9)
+
+# ---- BMW without a picture of its own: the one the iDrive shows, from its list (same lines as the real one)
+def bmw_root(series, lists):
+    r = tempfile.mkdtemp(prefix="cip-bmw-")
+    ro = os.path.join(r, "opt/hmi/ID5/data/ro")
+    for brand, bundles in lists.items():
+        text = ""
+        for car, png, flags, notflags in bundles:
+            rel = f"{brand}/id6l/assetDB/Domains/Main/Heroes/hero_myvehicle_{car}/{png}"
+            os.makedirs(os.path.dirname(os.path.join(ro, rel)), exist_ok=True)
+            Image.open(FAC_BIG).convert("RGBA").resize((378, 243)).save(os.path.join(ro, rel))
+            def flag(key, v):
+                def o(v, d):
+                    p = "  " * d
+                    if len(v) == 1:
+                        return f"{p}value: {v[0]}\n"
+                    return f"{p}operation: TEVariantFlagOperation_Or\n{p}operand1 {{\n{p}  value: {v[0]}\n{p}}}\n{p}operand2 {{\n{o(v[1:], d + 1)}{p}}}\n"
+                return f"  {key} {{\n{o(v, 2)}  }}\n" if v else ""
+            text += (f'resourcebundle {{\n  contextresource {{\n    type: TEResourceType_Auto\n    file: "{os.path.dirname(rel)}/widget.pbw"\n    gid {{\n'
+                     f'      id: "START_MAIN_PADS_MYV_SIMPLEBC_GRAPHIC"\n      numericId: 1928\n    }}\n  }}\n  resources {{\n    type: TEResourceType_Auto\n'
+                     f'    file: "{rel}"\n  }}\n' + flag("variantFlag", flags) + flag("orNotVariantFlag", notflags) + "}\n")
+        text += 'resourcebundle {\n  contextresource {\n    file: "x/hero_other.png"\n    gid {\n      id: "OTHER"\n    }\n  }\n}\n'
+        os.makedirs(os.path.join(ro, brand, "id6l/assetDB"), exist_ok=True)
+        open(os.path.join(ro, brand, "id6l/assetDB/resources.ptr"), "w").write(text)
+    os.makedirs(os.path.join(r, "var/opt/conn/carplay"))
+    open(os.path.join(r, "var/opt/conn/carplay/carplay.ini"), "w").write(f"[General]\nModel={series}-NBTEvo-0717\n")
+    return r
+
+
+LISTS = {"bmw": [("F22", "id6hero_f22.png", [1356, 3227], []), ("F30", "id6hero_f30.png", [1360, 1377, 1365], []), ("F32", "id6hero_f32.png", [1362, 1378], []),
+                 ("G30", "id6_main_g30_hero.png", [], [1356, 3227, 1360, 1377, 1365, 1362, 1378])],
+         "bmwm": [("F90", "id6hero_f90.png", [3515], [])]}
+for car, want in (("F87", "f22"), ("F80", "f30"), ("F82", "f32"), ("F30", "f30"), ("F10", "g30"), ("F90", "f90"), ("G30", "g30"), ("G99", "g30")):
+    r = bmw_root(car, LISTS)
+    rc, rep = tool(r, "scan")
+    check(f"BMW {car}: the picture of the {want}", rc == 0 and rep.get("targets") == "1" and want in rep.get("t0.rel", "").rsplit("/", 1)[-1] and rep.get("t0.size") == "378x243"
+          and ("shared" in rep) == (car.lower() != want), rep)
+    if car == "F87":
+        rc, rep = tool(r, "prepare", OWN_BIG, os.path.join(r, "w"))
+        rc2, rep2 = tool(r, "apply", os.path.join(r, "w"))
+        rc3, rep3 = tool(r, "restore")
+        check("BMW F87: prepared, installed, restored", (rc, rc2, rc3) == (0, 0, 0) and rep2.get("installed") == "1" and rep3.get("restored") == "1", (rep, rep2, rep3))
+        rc, rep = tool(r, "gallery", os.path.join(r, "g"))
+        check("BMW F87: gallery with the M ones too, without its own", [rep.get(f"g{i}.name") for i in range(4)] == ["F30", "F32", "F90", "G30"], rep)
+    shutil.rmtree(r)
+r = bmw_root("F87", {"bmw": [("F30", "id6hero_f30.png", [1360], [])]})
+rc, rep = tool(r, "scan")
+check("BMW with no bundle for it: clear error", rc == 12 and rep.get("short") == "immagini dell'auto non trovate", rep)
+shutil.rmtree(r)
 
 print(f"{N[0] - len(FAIL)}/{N[0]} passed")
 sys.exit(1 if FAIL else 0)

@@ -9,7 +9,7 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 QUI = os.path.dirname(os.path.abspath(__file__))
 F = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
-FB = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+FB = "/usr/share/fonts/truetype/dejavu/DejaVuSansCondensed-Bold.ttf"
 BACK, PANEL, FIELD, BORDER = (20, 23, 28), (28, 33, 40), (36, 42, 51), (55, 63, 75)
 TEXT, DIM, ACC, GOOD = (230, 232, 235), (154, 164, 178), (45, 127, 249), (63, 185, 80)
 U = "/mnt/user-data/uploads"
@@ -101,7 +101,7 @@ def shot(stato, out):
     ic = Image.open(os.path.join(QUI, "..", "CarImagePlus", "Assets", "CarImagePlus.png")).resize((46, 46), Image.LANCZOS)
     im.paste(ic, (14, 9), ic)
     d.text((68, 9), "Car Image Plus", font=f(19, True), fill=TEXT)
-    d.text((70, 38), "0.0.1  by DeathWalkeR", font=f(12), fill=DIM)
+    d.text((70, 38), "0.1.0  by DeathWalkeR", font=f(12), fill=DIM)
     d.text((290, 24), "Immagine dell'auto nella testata NBT EVO (MINI / BMW) via cavo ENET, senza chiavetta", font=f(12), fill=DIM)
     button(d, W - 18 - larghezza(d, "English"), 15, "English")
     d.rectangle((0, 64, W, 67), fill=PANEL)
@@ -167,7 +167,7 @@ def shot(stato, out):
     y += 22
     d.text((32, y), "Come metterla", font=f(12), fill=DIM)
     y += 22
-    for i, t in enumerate(["Automatica (consigliata)", "Sempre adattata al posto dell'auto", "Esatta, tenuta com'e'"]):
+    for i, t in enumerate(["Automatica (consigliata)", "Sempre adattata al posto dell'auto", "Esatta, tenuta com'è"]):
         d.ellipse((34, y + 3, 46, y + 15), outline=TEXT)
         if i == 0:
             d.ellipse((37, y + 6, 43, y + 12), fill=TEXT)
@@ -189,18 +189,18 @@ def shot(stato, out):
     if stato == "pronte":
         for i in range(4):
             tile(im, (rx + 16 + i * (gw + 14), mid + 46, rx + 16 + i * (gw + 14) + gw, mid + 46 + th), OWN[i], NOMI[i],
-                 "tenuta com'e'" if i % 2 == 0 else "adattata al posto dell'auto", GOOD)
+                 "tenuta com'è" if i % 2 == 0 else "adattata al posto dell'auto", GOOD)
     elif due:
         for i in range(4):
             tile(im, (rx + 16 + i * (gw + 14), mid + 46, rx + 16 + i * (gw + 14) + gw, mid + 46 + th), OWN2[i], NOMI[i],
-                 "adattata al posto dell'auto" if i % 2 == 0 else "tenuta com'e' (PNG piccola)", GOOD)
+                 "adattata al posto dell'auto" if i % 2 == 0 else "tenuta com'è (PNG piccola)", GOOD)
     elif stato == "busy":
         centrato(d, (rx, mid, W - 16, bottom), "La testata sta preparando le immagini nuove...")
     else:
         centrato(d, (rx, mid, W - 16, bottom), "Scegli un PNG: la testata prepara qui le immagini nuove, senza installarle.")
     x, y = 16, bottom + 12
-    for t, p in [("Collega", True), ("Rileggi l'auto", False), ("Scegli il PNG...", False), ("Prepara", False), ("Installa", True),
-                 ("Rimetti quelle di fabbrica", False)]:
+    for t, p in [("Collega", True), ("Rileggi l'auto", False), ("Scegli il PNG...", False), ("Scegli dalla testata...", False), ("Prepara", False), ("Installa", True),
+                 ("Rimetti quelle di fabbrica", False), ("Riavvia la testata", False)]:
         x = button(d, x, y, t, p)
     card(d, (16, H - 184, W - 16, H - 14))
     d.text((32, H - 168), "Log completo", font=f(13, True), fill=DIM)
@@ -211,7 +211,7 @@ def shot(stato, out):
         x -= 10
     d.rectangle((30, H - 130, W - 30, H - 28), fill=BACK, outline=BORDER)
     righe = {
-        "vuoto": [("17:52:01  Car Image Plus 0.0.1 avviato. Log completo: C:\\Users\\...\\Car-Image-Plus\\logs\\car-image-plus-20261213-175201.log", TEXT)],
+        "vuoto": [("17:52:01  Car Image Plus 0.1.0 avviato. Log completo: C:\\Users\\...\\Car-Image-Plus\\logs\\car-image-plus-20261213-175201.log", TEXT)],
         "busy": [("17:53:10  ==== Preparazione delle immagini nuove (sulla testata) ====", TEXT),
                  ("17:53:10  -> /fs/sda1/opt/cip-stage/sorgente.png (122046 byte, sha256 ...)", TEXT),
                  ("17:53:11  $ on -f /net/hu-omap/ /fs/sda1/opt/cip-stage/carimage-tool prepare /fs/sda1/opt/cip-stage/sorgente.png "
@@ -234,3 +234,32 @@ shot("vuoto", "1-avvio.png")
 shot("busy", "2-preparazione.png")
 shot("pronte", "3-pronte.png")
 shot("due", "4-due-png.png")
+
+
+def galleria(out):
+    """UI/GalleryForm.cs. The F60 stands in for every car: the pictures of the others are in the head unit, not here."""
+    w, h = 1080, 690
+    im = Image.new("RGB", (w, h), BACK)
+    d = ImageDraw.Draw(im)
+    d.text((16, 14), "Clicca l'auto da usare: viene solo scelta, non installata.", font=f(13, True), fill=DIM)
+    card(d, (16, 42, w - 16, h - 60))
+    nomi = ["F54", "F55", "F56", "F56 BEV", "F57"]
+    gap, aw, ah, n = 14, w - 64, h - 60 - 42 - 32, len(nomi)
+    best, cols = 0, 1                                        # TileGrid.Arrange
+    for c in range(1, n + 1):
+        r = -(-n // c)
+        pw = min((aw - gap * (c - 1)) // c, ((ah - gap * (r - 1)) // r - 50) * 2)
+        if pw > best:
+            best, cols = pw, c
+    tw, th = best, best // 2 + 50
+    for i, n in enumerate(nomi):
+        x, y = 32 + (i % cols) * (tw + gap), 58 + (i // cols) * (th + gap)
+        tile(im, (x, y, x + tw, y + th), FAC[0], n, "di fabbrica", DIM)
+        if i == 4:
+            ImageDraw.Draw(im).rounded_rectangle((x, y, x + tw - 1, y + th - 51), 8, outline=ACC, width=2)
+    d = ImageDraw.Draw(im)
+    button(d, w - 16 - larghezza(d, "Annulla"), h - 48, "Annulla")
+    im.save(os.path.join(QUI, out))
+
+
+galleria("5-dalla-testata.png")

@@ -13,7 +13,7 @@ clang++ -O1 -std=c++17 -Wall -c test/plugin_host.cpp -o /tmp/cip_plugin_host.o
 clang++ /tmp/cip_plugin_pc.o /tmp/cip_hmi_finta.o /tmp/cip_sys_finto.o /tmp/cip_plugin_host.o -o /tmp/cip_plugin_host -lm
 gcc -DCI_HOST -O2 -Wall -o /tmp/cip_tool_pc "$R/tool/carimage_tool.c"
 # the fake head unit (the tree of tests/test_tool.py) at the real paths
-rm -rf /opt/hmi /opt/aa /fs/sda0 /var/opt/carimageplus /var/opt/conn /mnt/umass0 /dev/shmem/CarImagePlus.*
+rm -rf /opt/hmi /opt/aa /opt/car /fs/sda0 /var/opt/carimageplus /var/opt/conn /mnt/umass0 /dev/shmem/CarImagePlus.*
 T=$(python3 -c "
 import sys; sys.argv=['x','/tmp/cip_tool_pc']
 src=open('$R/tests/test_tool.py').read()
@@ -24,6 +24,16 @@ mkdir -p /dev/shmem /opt/aa /var/opt
 cp -a "$T"/. /
 rm -rf "$T"
 mkdir -p /opt/hmi/ID5/data/ro/Plugins/CarImagePlus /mnt/umass0/car-image
+# the gallery: the pictures of 9 other cars in the update repository and in use (names as the real ones)
+for c in f45 f46 f54 f55 f56 f57 f66 j01 u25; do
+  for b in /opt/hmi /fs/sda0/repository/istep/opt/hmi; do
+    d=$b/ID5/data/ro/mini/id6l/assetDB/2DWidgets/Hero/512x256/Hero_ID6_G$c; mkdir -p "$d"
+    cp "$b"/ID5/data/ro/mini/id6l/assetDB/2DWidgets/Hero/512x256/Hero_ID6_F60/id6_f60_herographic.png "$d/id6_${c}_herographic.png"
+  done
+done
+mkdir -p /tmp && rm -f /tmp/carimageplus-reset
+# the restart command of the unit (the PC build of carimage-tool only checks it is there and prints what it would start)
+mkdir -p /opt/car/bin && printf "#!/bin/sh\\n" > /opt/car/bin/OnOffDSICommander && chmod 755 /opt/car/bin/OnOffDSICommander
 cp /tmp/cip_tool_pc /opt/hmi/ID5/data/ro/Plugins/CarImagePlus/carimage-tool
 cp pacchetto/CarImagePlus/ripristina.png pacchetto/CarImagePlus/ripristina-sel.png pacchetto/CarImagePlus/segno.png /opt/hmi/ID5/data/ro/Plugins/CarImagePlus/
 python3 - <<'PY'

@@ -19,6 +19,25 @@ namespace CarImagePlus.UI
         private string _title = "";
         private string _sub = "";
         private Color _subColor = Theme.Dim;
+        private bool _hover;
+
+        /// <summary>The tile can be clicked (the pictures of the head unit to choose from): hand cursor, blue border under the mouse.</summary>
+        public bool Selectable { get; set; }
+
+        protected override void OnMouseEnter(EventArgs e)
+        {
+            base.OnMouseEnter(e);
+            _hover = Selectable;
+            Cursor = Selectable ? Cursors.Hand : Cursors.Default;
+            Invalidate();
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            base.OnMouseLeave(e);
+            _hover = false;
+            Invalidate();
+        }
 
         public PicTile()
         {
@@ -94,7 +113,7 @@ namespace CarImagePlus.UI
             var area = new Rectangle(0, 0, Width - 1, Math.Max(10, Height - textH - 6));
             using (GraphicsPath p = Shapes.Round(area, 8))
             using (var bg = new LinearGradientBrush(area, Color.FromArgb(18, 40, 58), Color.FromArgb(42, 72, 92), LinearGradientMode.Vertical))
-            using (var pen = new Pen(Theme.Border))
+            using (var pen = new Pen(_hover ? Theme.Accent : Theme.Border, _hover ? 2f : 1f))
             {
                 g.FillPath(bg, p);
                 g.DrawPath(pen, p);
@@ -164,6 +183,9 @@ namespace CarImagePlus.UI
             BackColor = Theme.Panel;
         }
 
+        /// <summary>A tile was clicked (its place in the grid). With a handler the tiles are Selectable.</summary>
+        public event Action<int>? Picked;
+
         public string EmptyText
         {
             get { return _empty; }
@@ -185,6 +207,9 @@ namespace CarImagePlus.UI
         {
             var t = new PicTile();
             t.Set(png, title, sub, subColor);
+            int index = _tiles.Count;
+            t.Selectable = Picked != null;
+            t.Click += (s, e) => Picked?.Invoke(index);
             _tiles.Add(t);
             Controls.Add(t);
             Arrange();

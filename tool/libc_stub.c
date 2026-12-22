@@ -7,5 +7,6 @@ int mkdir(const char*p,unsigned m){return 0;} int access(const char*p,int m){ret
 void* opendir(const char*p){return 0;} void* readdir(void*d){return 0;} int closedir(void*d){return 0;}
 int snprintf(char*b,unsigned n,const char*f,...){return 0;} int vsnprintf(char*b,unsigned n,const char*f,__builtin_va_list a){return 0;}
 unsigned strlen(const char*s){return 0;} int spawnv(int m,const char*p,char*const a[]){return 0;}
+void sync(void){} int getpid(void){return 0;}
 long time(long*t){return 0;} void* localtime_r(const long*t,void*r){return 0;}
 void* malloc(unsigned n){return 0;} void free(void*p){} void* memcpy(void*d,const void*s,unsigned n){return d;} void* memset(void*d,int c,unsigned n){return d;}
