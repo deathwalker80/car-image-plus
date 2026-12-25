@@ -35,7 +35,7 @@
 #include "framework/bmw_plugin.h"
 
 #define NOME_PLUGIN "CarImagePlus"
-#define VERSIONE "0.1.0"
+#define VERSIONE "0.1.1"
 
 extern "C" {
 int spawn(const char* path, int fd_count, const int fd_map[], const void* inherit, char* const argv[], char* const envp[]);
@@ -252,6 +252,25 @@ void mostraImmagine(u32 modello, const unsigned char* dati, u32 n) {
     // bmw::Image exports no destructor: its two members are destroyed by hand (as MINI Sport, Velox)
     reinterpret_cast<bmw::BufferStream*>(spazio + 4)->~BufferStream();
     reinterpret_cast<bmw::BasicString<char>*>(spazio)->~BasicString();
+}
+
+// ---- rows without a text are hidden (properties 2 selectable and 3 visible of the row, as MTools and SportTest set
+// them): an empty row in the middle of a list took the focus (emulator, request 2026-12-22_1935)
+const u32 kRigaVista0 = 200, kNumViste = 48;       // component ids 200-247 (plugin/make.py)
+signed char g_vista[kNumViste];                    // what the HMI was told: 0 not told, 1 shown, -1 hidden
+void proprietaBool(u32 componente, u32 proprieta, bool v) {
+    unsigned char spazio[256] __attribute__((aligned(8)));
+    memset(spazio, 0, sizeof(spazio));
+    bmw::Parcel* p = new (spazio) bmw::Parcel(v);
+    g_app->setProperty(componente, proprieta, *p);
+    parcelDistruggi(spazio);
+}
+void vista(u32 componente, bool si) {
+    signed char v = si ? 1 : -1;
+    if (componente < kRigaVista0 || componente >= kRigaVista0 + kNumViste || g_vista[componente - kRigaVista0] == v) return;
+    g_vista[componente - kRigaVista0] = v;
+    proprietaBool(componente, 2, si);
+    proprietaBool(componente, 3, si);
 }
 
 // ---- icons of the rows of the menu (raImageModel of every button: model + 100) ----------------------------------------
@@ -522,6 +541,7 @@ const char* const kGalleria = "/var/opt/carimageplus/gallery";      // 63x54 thu
 void mostraGalleria() {
     for (u32 i = 0; i < kRigheGalleria; ++i) {
         char nome[40] = "";
+        bool vuota = false;
         u32 k = g_galInizio + i;
         bool c = i < kPerPagina && g_galStato > 0 && k < g_nGal;
         if (c) {
@@ -536,9 +556,21 @@ void mostraGalleria() {
             riga(kModGalleria0 + i, "Show %u-%u of %u", da + 1, a, g_nGal);
         } else {
             riga(kModGalleria0 + i, " ");
+            vuota = true;
         }
+        vista(240 + i, !vuota || (int)i == g_galFuoco);          // never the row with the focus
         iconaMenu(8 + i, c ? kGalleria : 0, c ? nome : 0, (int)i == g_galFuoco);
     }
+}
+void scegli(const char* path, const char* nome) {
+    copia(g_scelto, path, sizeof(g_scelto));
+    copia(g_nomeScelto, nome, sizeof(g_nomeScelto));
+}
+// the picture of the row of the gallery with the focus becomes the chosen one ("" none)
+void scegliGalleria() {
+    u32 k = g_galInizio + (u32)g_galFuoco;
+    if ((u32)g_galFuoco < kPerPagina && g_galStato > 0 && k < g_nGal) scegli(g_galPath[k], g_galNome[k]);
+    else scegli("", "");
 }
 void finitoGalleria(const char* t) {
     char r[16];
@@ -556,11 +588,20 @@ void finitoGalleria(const char* t) {
     }
     g_galStato = 1;
     g_galInizio = 0;
+    if (g_pagina == kStatoGalleria) scegliGalleria();       // the focus came on its row while the pictures were read
     mostraGalleria();
 }
-void scegli(const char* path, const char* nome) {
-    copia(g_scelto, path, sizeof(g_scelto));
-    copia(g_nomeScelto, nome, sizeof(g_nomeScelto));
+
+// the file of the row of the menu with the focus becomes the chosen one ("" none)
+void scegliMenu() {
+    u32 i = (u32)(g_fuoco - 1);
+    if (g_fuoco > 0 && i < fileMostrati()) scegli(g_file[i], g_nomeFile[i]);
+    else scegli("", "");
+}
+// the rows of the files with no text are hidden, never the one with the focus
+void righeMenu() {
+    u32 usate = fileMostrati() + (!g_nFile || g_totFile > kMaxFile ? 1 : 0);
+    for (u32 i = 0; i < kMaxFile; ++i) vista(201 + i, i < usate || g_fuoco == 1 + (int)i);
 }
 
 // the menu is a list of the iDrive (as MINI Connected): a row is cut after about 34 characters, so every text is shorter
@@ -585,6 +626,7 @@ void mostraMenu() {
     }
     riga(kModMenu0 + kRigaGalleria, "Pictures in the head unit");
     riga(kModMenu0 + kRigaRipristino, "Put the factory ones back");
+    righeMenu();
     iconeMenu();
 }
 void mostraRipristino() {
@@ -629,14 +671,15 @@ void mostraEsito() {
         riga(kModAnte0, "%s", g_breve[0] ? g_breve : "Ready");
     } else {
         mostraImmagine(kModAnteprima, kVuoto, sizeof(kVuoto));
-        riga(kModAnte0, "Not usable: %s", g_breve[0] ? g_breve : "see the log");
+        // the reason alone: with "Not usable: " it was cut at the right of the menu
+        riga(kModAnte0, "%s", g_breve[0] ? g_breve : "Not usable: see the log");
     }
 }
 void finitoPrepare(const char* t) {
     char r[16];
     campo(t, "result", r, sizeof(r));
     if (uguali(r, "ok")) { testoBreve(t, g_breve, sizeof(g_breve)); g_esito = 1; g_pronto = true; }
-    else { campo(t, "short", g_breve, sizeof(g_breve)); g_esito = -1; g_pronto = false; }
+    else { testoBreve(t, g_breve, sizeof(g_breve)); g_esito = -1; g_pronto = false; }
     if (g_pagina == kStatoAnteprima && uguali(g_aperto, g_preparato)) mostraEsito();
 }
 void finitoApply(const char* t) {
@@ -859,9 +902,11 @@ void paginaAperta(u32 stato) {
     if (stato == g_ultimaPagina && ora - g_oraUltimaPagina < 1500) return;
     g_ultimaPagina = stato;
     g_oraUltimaPagina = ora;
+    for (u32 i = 0; i < kNumViste; ++i) g_vista[i] = 0;      // told again for the page that opens
     bool scanVecchio = !g_scanFatto || (int)(ora - g_oraScan) > (int)kScanValidoMs;
     if (stato == kStatoMenu) {
         leggiChiavetta();
+        scegliMenu();                       // the focus comes before the page: the files may be others now
         mostraMenu();
         if (scanVecchio) g_vuoleScan = true;
     } else if (stato == kStatoAnteprima) {
@@ -871,7 +916,7 @@ void paginaAperta(u32 stato) {
         if (!g_scelto[0]) {
             g_aperto[0] = 0;
             mostraImmagine(kModAnteprima, kVuoto, sizeof(kVuoto));
-            riga(kModAnte0, "No picture chosen: go back");
+            riga(kModAnte0, g_vuoleGalleria || g_lavoro == L_GALLERY ? "Still reading: go back" : "No picture chosen: go back");
             return;
         }
         copia(g_aperto, g_scelto, sizeof(g_aperto));
@@ -888,7 +933,8 @@ void paginaAperta(u32 stato) {
         riga(kModAnte0, "Preparing the preview...");
         if (!inCorso) g_vuolePrepare = true;    // after the job running now, if any (it may be another file's)
     } else if (stato == kStatoGalleria) {
-        if (g_galStato <= 0) { g_galStato = 0; g_vuoleGalleria = true; }
+        if (g_galStato <= 0) { g_galStato = 0; if (g_lavoro != L_GALLERY) g_vuoleGalleria = true; }
+        scegliGalleria();                   // the focus comes before the page: its row pressed at once is chosen
         mostraGalleria();
     } else if (stato == kStatoInstalla) {
         g_app->updateModel(kModInstalla, false);
@@ -896,6 +942,7 @@ void paginaAperta(u32 stato) {
         if (!pronto && g_lavoro != L_APPLY) riga(kModAnte0 + 2, g_lavoro == L_PREPARE || g_vuolePrepare ? "Wait for the preview" : " ");
     } else if (stato == kStatoRipristino) {
         riga(kModRipr0 + 1, " ");
+        vista(232, false);                  // the result row: shown with its text
         mostraRipristino();
         g_app->updateModel(kModRimetti, false);
         if (scanVecchio) g_vuoleScan = true;
@@ -918,26 +965,25 @@ bool azione(void* oggetto, const bmw::Parcel&) {
     scriviLog("action %u", id);
     if (id >= kSelMenu0 && id < kSelMenu0 + kRigheMenu) {                       // focus on a row of the menu: its mark
         g_fuoco = (int)(id - kSelMenu0);
+        righeMenu();
         iconeMenu();
         // the HMI draws at the right of the menu the page of the row with the focus (110 for a file): its name there,
         // never the result of another file; nothing for the other rows
         u32 riga0 = id - kSelMenu0 - 1;
         bool file = id > kSelMenu0 && riga0 < fileMostrati();
-        if (file) scegli(g_file[riga0], g_nomeFile[riga0]);
-        else scegli("", "");
+        scegliMenu();
         if (g_pagina != kStatoAnteprima && g_pagina != kStatoInstalla) {
             mostraImmagine(kModAnteprima, kVuoto, sizeof(kVuoto));
             if (file) { riga(kModAnte0, "%s", g_nomeFile[riga0]); riga(kModAnte0 + 1, "Install this picture"); }
             else { riga(kModAnte0, " "); riga(kModAnte0 + 1, " "); }
         }
     }
+    // focus on a row of the gallery: always noted (it comes before its page opens); it chooses only with the page open
+    // (the HMI draws the gallery at the right of the menu too)
+    if (id >= kSelGalleria0 && id < kSelGalleria0 + kRigheGalleria) g_galFuoco = (int)(id - kSelGalleria0);
     if (id >= kSelGalleria0 && id < kSelGalleria0 + kRigheGalleria && g_pagina == kStatoGalleria) {
-        // focus on a row of the gallery (only with its page open: the HMI draws it at the right of the menu too)
-        u32 k = g_galInizio + (id - kSelGalleria0);
-        g_galFuoco = (int)(id - kSelGalleria0);
-        bool c = id - kSelGalleria0 < kPerPagina && g_galStato > 0 && k < g_nGal;
-        if (c) scegli(g_galPath[k], g_galNome[k]);
-        else scegli("", "");
+        scegliGalleria();
+        bool c = g_scelto[0] != 0;
         mostraGalleria();
         mostraImmagine(kModAnteprima, kVuoto, sizeof(kVuoto));
         riga(kModAnte0, "%s", c ? g_nomeScelto : " ");
@@ -983,6 +1029,7 @@ bool azione(void* oggetto, const bmw::Parcel&) {
             scriviLog("restart: confirmed");
         }
     } else if (id == kAzRimetti) {
+        vista(232, true);
         if (g_scanFatto && g_modificate == 0) { g_app->updateModel(kModRimetti, false); riga(kModRipr0 + 1, "Nothing to restore"); }
         else { g_vuoleRestore = true; g_app->updateModel(kModRimetti, true); riga(kModRipr0 + 1, "Putting them back..."); }
     }

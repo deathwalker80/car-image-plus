@@ -1,6 +1,6 @@
 name=CarImagePlus
 title=Car Image Plus
-version=0.1.0
+version=0.1.1
 group=nbt-evo-apps
 brands=mini bmw
 variants=mini bmw

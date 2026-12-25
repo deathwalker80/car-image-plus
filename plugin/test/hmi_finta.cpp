@@ -28,6 +28,7 @@ static u32 g_nCds = 0;
 static void* g_vtFinto[40];
 static u32 g_popupEvento = 0, g_popupAperto = 0, g_popupAperture = 0, g_popupChiusure = 0;
 static int g_bool[kMaxModelli];                               // raBoolModel: -1 never set, 0 / 1
+signed char g_vista[2][kMaxModelli];
 struct Azione { u32 id; bmw::DelegatoAzione d; };
 static Azione g_azioni[64];
 static u32 g_nAzioni = 0;
@@ -73,6 +74,11 @@ static bool onInitFinto(PluginApp*) { return true; }
 PluginApp::PluginApp(IDispatcher&, BasicString<char>, u32, u32, RHMIInterfaceVersion, const Bundle&, const Bundle&) {
     for (int i = 0; i < 40; ++i) g_vtFinto[i] = (void*)&onInitFinto;
     *reinterpret_cast<void***>(this) = g_vtFinto + 2;
+}
+// rows shown (1) or hidden (-1): properties 2 and 3 of the component, a bool
+void PluginApp::setProperty(u32 c, u32 p, const Parcel& v) {
+    bool si = reinterpret_cast<const unsigned char*>(&v)[0] != 0;
+    if (c < kMaxModelli && (p == 2 || p == 3)) g_vista[p - 2][c] = si ? 1 : -1;
 }
 void PluginApp::post(Runnable* r, u32) { g_runnable = r; }
 void PluginApp::updateModel(u32 m, const char* t) { if (m < kMaxModelli) copiaTesto(g_testo[m], t, 256); }
@@ -172,3 +178,4 @@ u32 finta_popup_evento() { return g_popupEvento; }
 u32 finta_popup_aperture() { return g_popupAperture; }
 u32 finta_popup_chiusure() { return g_popupChiusure; }
 }
+extern "C" int finta_vista(u32 componente) { return g_vista[0][componente] == g_vista[1][componente] ? g_vista[0][componente] : 99; }

@@ -22,6 +22,7 @@ extern "C" {
 int finta_avvia();
 void finta_tick();
 u32 finta_byte(u32 modello);
+int finta_vista(u32 componente);
 void finta_cds(const char* proprieta, const char* json);
 const char* finta_testo(u32 modello);
 int finta_bool(u32 modello);
@@ -131,7 +132,7 @@ int main(int argc, char** argv) {
         verifica(g_spawn_count == s0, "selectAction 31 in the menu: no preparation");
         finta_premi(22);                         // focus on b-opaca.png, then pressed
         apri(110);
-        verifica(aspetta([] { return testo(451) != "Preparing the preview..."; }, 600) && testo(451) == "Not usable: background not clear",
+        verifica(aspetta([] { return testo(451) != "Preparing the preview..."; }, 600) && testo(451) == "Background not clear",
                  "page of b-opaca: its own result: " + testo(451));
         verifica(finta_byte(71) == 70, "page of b-opaca: no picture");
         apri(115);
@@ -202,7 +203,7 @@ int main(int argc, char** argv) {
     finta_premi(22);
     apri(110);
     verifica(aspetta([] { return testo(451) == "Preparing the preview..."; }, 20) && aspetta([] { return testo(451) != "Preparing the preview..."; }, 600), "row 451: " + testo(451));
-    verifica(testo(451) == "Not usable: background not clear", "refused: background not transparent: " + testo(451));
+    verifica(testo(451) == "Background not clear", "refused: background not transparent: " + testo(451));
     apri(115);
     finta_premi(40);
     for (int i = 0; i < 4; ++i) tick();
@@ -214,7 +215,7 @@ int main(int argc, char** argv) {
     finta_premi(24);
     apri(110);
     verifica(aspetta([] { return testo(451) == "Preparing the preview..."; }, 20) && aspetta([] { return testo(451) != "Preparing the preview..."; }, 600), "row 451: " + testo(451));
-    verifica(testo(451) == "Not usable: damaged PNG", "refused: " + testo(451));
+    verifica(testo(451) == "Damaged PNG", "refused: " + testo(451));
 
     puts("== factory pictures back");
     apri(120);
@@ -252,26 +253,33 @@ int main(int argc, char** argv) {
         verifica(!contiene(leggi("/dev/shmem/CarImagePlus.log"), "job gallery"), "focus on the row in the menu: nothing read yet");
         apri(130);
         verifica(testo(471) == "Reading the pictures..." && testo(472) == " ", "page 130 opens: " + testo(471));
+        verifica(finta_vista(240) == 1 && finta_vista(241) == -1 && finta_vista(247) == -1, "while reading: one row, the empty ones hidden");
+        finta_premi(52);
         verifica(aspetta([] { return testo(471) != "Reading the pictures..."; }, 1200), "pictures read: " + testo(471));
+        apri(110);                               // F54 pressed: its focus came while the pictures were read
+        verifica(aspetta([] { return contiene(testo(451), "4 ready"); }, 600), "row focused while reading: chosen: " + testo(451));
+        finta_premi(50);
+        apri(130);
         verifica(testo(471) == "F45" && testo(472) == "F46" && testo(473) == "F54" && testo(476) == "F57" && testo(477) == "F66",
                  "7 cars in order: " + testo(471) + " " + testo(472) + " " + testo(473) + " " + testo(474) + " " + testo(475) + " " + testo(476) + " " + testo(477));
         verifica(testo(478) == "Show 8-8 of 8" || testo(478) == "Show 8-9 of 9", "last row: " + testo(478));
         verifica(dim(G + "sel/F45.png") > 300 && finta_byte(571) == dim(G + "sel/F45.png") && finta_byte(572) == dim(G + "F46.png"), "thumbnails, the mark on the first row");
+        verifica(finta_vista(247) == 1, "row of the next pictures shown");
         finta_premi(57);
         verifica(finta_byte(571) == dim(G + "F45.png") && finta_byte(578) > 70, "focus on the last row: the mark there");
         finta_premi(43);
         verifica(contiene(testo(471), "J01") && testo(478) == "Show 1-7 of " + testo(478).substr(12), "next pictures: " + testo(471) + " | " + testo(478));
+        verifica(finta_vista(240) == 1 && finta_vista(241) == -1 && finta_vista(246) == -1 && finta_vista(247) == 1, "second page: the 6 empty rows hidden");
         finta_premi(53);                         // an empty row of the second page, opened: nothing to install
         apri(110);
         verifica(contiene(testo(451), "No picture chosen"), "empty row opened: " + testo(451));
         apri(130);
         finta_premi(43);
         verifica(testo(471) == "F45", "first ones again: " + testo(471));
-        int s1 = g_spawn_count;
         finta_premi(52);                         // F54
         apri(110);
         verifica(g_spawn_count >= s0 && aspetta([] { return testo(451) != "Preparing the preview..."; }, 600) && contiene(testo(451), "4 ready"), "F54 prepared: " + testo(451));
-        verifica(g_spawn_count > s1 && finta_byte(71) > 1000, "its preview");
+        verifica(finta_byte(71) > 1000, "its preview");
         apri(115);
         finta_premi(40);
         verifica(aspetta([] { return testo(453) != "Installing..." && testo(453) != " "; }, 600) && testo(453) == "4 changed: show after restart", "installed: " + testo(453));
@@ -282,6 +290,44 @@ int main(int argc, char** argv) {
         bool f = true;
         for (size_t i = 0; i < 4; ++i) f = f && leggi(std::string(RO) + NOMI[i]) == fabbrica[i];
         verifica(f, "the 4 live pictures are the factory ones again");
+        for (int i = 0; i < 60; ++i) tick();
+    }
+
+    puts("== rows of the gallery pressed at once");
+    {
+        apri(100);
+        for (int i = 0; i < 20; ++i) tick();
+        finta_premi(26);
+        finta_premi(50);                         // the HMI: focus on its first row, then the page
+        apri(130);
+        apri(110);                               // pressed without turning
+        verifica(aspetta([] { return contiene(testo(451), "4 ready"); }, 600), "first row pressed at once: " + testo(451));
+        system("rm -rf /var/opt/carimageplus/gallery");
+        finta_premi(54);
+        apri(130);
+        verifica(testo(475) == "F56", "back to the gallery: " + testo(475));
+    }
+
+    puts("== rows of the menu without a file");
+    {
+        system("mkdir -p /tmp/cip-via && mv /mnt/umass0/car-image/*.png /tmp/cip-via/ && cp /tmp/cip-via/a*.png /mnt/umass0/car-image/");
+        finta_premi(24);                         // the focus on a row that is empty now
+        apri(100);
+        for (int i = 0; i < 10; ++i) tick();
+        verifica(testo(444) == " " && finta_vista(201) == 1 && finta_vista(203) == -1 && finta_vista(204) == 1 && finta_vista(205) == -1,
+                 "empty rows hidden, not the one with the focus");
+        finta_premi(21);
+        verifica(finta_vista(204) == -1, "hidden when the focus leaves it");
+        system("mv /tmp/cip-via/*.png /mnt/umass0/car-image/");
+        for (int i = 0; i < 40; ++i) tick();
+        apri(110);
+        apri(100);
+        verifica(finta_vista(204) == 1 && finta_vista(205) == 1, "files back: rows back");
+        apri(120);
+        verifica(finta_vista(232) == -1, "page 120: empty result row hidden");
+        for (int i = 0; i < 40; ++i) tick();
+        finta_premi(41);
+        verifica(finta_vista(232) == 1 && testo(462) != " ", "shown with its text: " + testo(462));
         for (int i = 0; i < 60; ++i) tick();
     }
 

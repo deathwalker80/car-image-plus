@@ -101,7 +101,7 @@ def shot(stato, out):
     ic = Image.open(os.path.join(QUI, "..", "CarImagePlus", "Assets", "CarImagePlus.png")).resize((46, 46), Image.LANCZOS)
     im.paste(ic, (14, 9), ic)
     d.text((68, 9), "Car Image Plus", font=f(19, True), fill=TEXT)
-    d.text((70, 38), "0.1.0  by DeathWalkeR", font=f(12), fill=DIM)
+    d.text((70, 38), "0.1.1  by DeathWalkeR", font=f(12), fill=DIM)
     d.text((290, 24), "Immagine dell'auto nella testata NBT EVO (MINI / BMW) via cavo ENET, senza chiavetta", font=f(12), fill=DIM)
     button(d, W - 18 - larghezza(d, "English"), 15, "English")
     d.rectangle((0, 64, W, 67), fill=PANEL)
@@ -211,7 +211,7 @@ def shot(stato, out):
         x -= 10
     d.rectangle((30, H - 130, W - 30, H - 28), fill=BACK, outline=BORDER)
     righe = {
-        "vuoto": [("17:52:01  Car Image Plus 0.1.0 avviato. Log completo: C:\\Users\\...\\Car-Image-Plus\\logs\\car-image-plus-20261213-175201.log", TEXT)],
+        "vuoto": [("17:52:01  Car Image Plus 0.1.1 avviato. Log completo: C:\\Users\\...\\Car-Image-Plus\\logs\\car-image-plus-20261213-175201.log", TEXT)],
         "busy": [("17:53:10  ==== Preparazione delle immagini nuove (sulla testata) ====", TEXT),
                  ("17:53:10  -> /fs/sda1/opt/cip-stage/sorgente.png (122046 byte, sha256 ...)", TEXT),
                  ("17:53:11  $ on -f /net/hu-omap/ /fs/sda1/opt/cip-stage/carimage-tool prepare /fs/sda1/opt/cip-stage/sorgente.png "

@@ -10,11 +10,12 @@ Two ways to do it, with the very same engine on the head unit (`carimage-tool`):
 | **Car-Image-Plus.exe** (Windows) | over the ENET cable and SSH, no USB stick | SSH open on the head unit |
 | **Car Image Plus** in MINI Connected / ConnectedDrive | on the head unit itself, the PNG from a USB stick | the plugin installed once with the [nbt-evo-apps](https://github.com/deathwalker80/nbt-evo-apps) stick |
 
-**Status: 0.1.0, not tested in a car yet.** The engine, the plugin and the Windows program are tested on a PC
+**Status: 0.1.1, not tested in a car yet.** The engine, the plugin and the Windows program are tested on a PC
 (the engine against a copy of the F60 picture tree, the Windows program against a simulated head unit over SSH).
 Earlier builds ran in an NBT EVO emulator: changing the pictures, putting the factory ones back and the pages of the app
-worked there. This build has not run in the emulator or on a head unit yet, and its restart command was only checked on
-the PC with a stand-in.
+worked there, up to the shutdown asked by the restart command: the emulator cannot start the unit again by itself. This
+build has not run in the emulator or on a head unit yet. Known problem: in the emulator (0.1.0) the screen went black
+once out of two when the preview of another car was opened from "Pictures in the head unit"; the cause is not known.
 
 ## Which pictures
 
@@ -83,7 +84,8 @@ Install the `CarImagePlus` package with the nbt-evo-apps stick: put the folder `
 - The plugin stops by itself after 3 starts that do not reach 30 s, and stays off while
   `/opt/aa/carimageplus.disable` exists.
 - **Restart:** the head unit's own command, `OnOffDSICommander appreset`, the one MTools, iDriveDeck and nbt-evo-toolkit
-  use to show a new picture: it starts the applications of the head unit again, and the iDrive reads its pictures. It is
+  use to show a new picture: the head unit closes its file systems in order and starts again, and the iDrive reads its
+  pictures (in the emulator the shutdown was seen; the start needs the real unit). It is
   refused while the pictures are being changed, while a software update runs and, from the iDrive, while the car moves.
   A restart asked on purpose does not count as a short start for the probation.
 

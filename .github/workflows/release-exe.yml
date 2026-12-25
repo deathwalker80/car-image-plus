@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v0.1.0)"
+        description: "Release tag (e.g. v0.1.1)"
         required: true
       publish:
         description: "Publish the release as Latest after attaching the exe"
@@ -36,7 +36,7 @@ jobs:
         shell: pwsh
         run: |
           $sha = (Get-FileHash tool/out/carimage-tool -Algorithm SHA256).Hash.ToLowerInvariant()
-          $wanted = "d1c374290d4b40a5f81981ceb34412f1e6d270cfb262a8b2ecdea23d4ddfaf1e"
+          $wanted = "8381c40ce1344bd7a784834127c6642fcbc90e6e271ffd3a40c382be0a6826fb"
           Write-Host "carimage-tool $sha"
           if ($sha -ne $wanted) { throw "carimage-tool is not the tested build ($wanted)" }
 

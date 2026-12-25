@@ -141,7 +141,7 @@ static const char* cit_dname(void* ent) {      /* QNX 6.5 struct dirent: name at
 
 #include "../core/carimg.h"
 
-#define CIT_VERSION "0.1.0"
+#define CIT_VERSION "0.1.1"
 
 /* ---------------------------------------------------------------------------------------------- paths (overridable on the PC) */
 static char g_root[256] = "";            /* "" on the head unit; a test root on the PC */

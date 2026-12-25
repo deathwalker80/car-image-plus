@@ -42,6 +42,9 @@ ZIP_MAX_BYTE = 950000
 
 # screen 1280x480, safe area x 10-1140, y 6-420; native rows as App da USB
 RX, RW, RH = 150, 860, 44                       # positioned rows of page 110 (under the preview card)
+# height of the install row: with 44 its bar was 369-414 on the screen and the text 371-420, the legs of the p cut
+# (emulator, request 2026-12-22_1935); the rows of the lists have a bar of 54
+RH_INSTALLA = 52
 NO_OP = 59
 RIAVVIA = 42                                    # raAction of the rows "Restart iDrive" (pages 115 and 120)
 ALTRE = 43                                      # raAction of the last row of the gallery (page 130): the next pictures
@@ -73,7 +76,7 @@ def bottone(p, cid, azione, sel, mod, testo, y=None):
         p("            <properties/>")
     else:
         p("            <properties>")
-        for k, v in [(9, RW), (10, RH), (20, RX), (21, y)]:
+        for k, v in [(9, RW), (10, RH_INSTALLA), (20, RX), (21, y)]:
             p(f'              <property id="{k}" value="{v}"/>')
         p("            </properties>")
     p("          </button>")
